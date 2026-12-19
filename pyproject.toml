@@ -1,8 +1,25 @@
 [project]
-name = "cv-project"
+name = "ar-wordsearch"
 version = "0.1.0"
-requires-python = "==3.12.*"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "abdulrahman_204", email = "abdalrahmanaljomaat@gmail.com" }
+]
+requires-python = ">=3.12"
 dependencies = [
-    "numpy>=2.0.0,<3.0.0",
+    "numpy>=2.5.5",
     "opencv-contrib-python>=5.1.0.95",
+]
+
+[project.scripts]
+ar-wordsearch = "ar_wordsearch:main"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
 ]
