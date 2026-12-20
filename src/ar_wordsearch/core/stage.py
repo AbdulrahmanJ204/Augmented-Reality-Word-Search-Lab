@@ -15,7 +15,7 @@ class Stage(ABC, Generic[I, O]):
     ]  # which slot in the pipeline: "preprocess", "grid", "tracker"...
     name: ClassVar[str]  # this implementation's name: "default", "lk_flow", "orb"...
     Config: ClassVar[type]  # a dataclass of parameters, built with param()
-
+    is_stub: ClassVar[bool] = False   # True while process() only returns fake data
     def __init__(self, config=None):
         self.config = config if config is not None else self.Config()
 
