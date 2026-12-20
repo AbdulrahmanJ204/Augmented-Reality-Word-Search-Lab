@@ -1,4 +1,6 @@
 src/ar_wordsearch/assets/fonts_cache/
+snapshots/
+recordings/
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

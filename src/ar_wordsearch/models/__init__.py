@@ -7,3 +7,4 @@ from .recognition import CellReading, RecognitionOutput
 from .solver import WordMatch, SolverOutput, SolverInput
 from .tracking import TrackingOutput, TrackInput
 from .render import RenderInput, RenderOutput
+from .source import SourceInfo
