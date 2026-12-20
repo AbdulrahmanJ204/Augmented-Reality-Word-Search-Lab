@@ -1,5 +1,8 @@
 from dataclasses import dataclass, field
 from typing import Literal
+from .puzzle_definition import PuzzleDefinition
+from .recognition import RecognitionOutput
+
 
 from .grid import Cell
 
@@ -32,3 +35,9 @@ class WordMatch:
 class SolverOutput:
     matches: list[WordMatch]
     solver_type: str  # e.g. "exact", "exact+tolerant", later "free_path"
+
+
+@dataclass
+class SolverInput:
+    letters: RecognitionOutput
+    puzzle: PuzzleDefinition

@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+from .grid import GridOutput
+from .preprocess import PreprocessOutput
 
 import numpy as np
 
@@ -13,3 +15,10 @@ class TrackingOutput:
     )
     quality: float = 0.0  # 0..1; the FSM uses this to leave TRACK
     reprojection_error: float = 0.0  # pixels
+
+
+
+@dataclass
+class TrackInput:
+    pre: PreprocessOutput                  # the current frame, already cleaned
+    start_from: GridOutput | None = None   # set only on the frame where tracking begins or restarts
