@@ -1,6 +1,7 @@
 src/ar_wordsearch/assets/fonts_cache/
 snapshots/
 recordings/
+puzzles/
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
