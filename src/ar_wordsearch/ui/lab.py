@@ -1,9 +1,13 @@
-"""AR Word Search LAB: the Tkinter window. It knows nothing about any algorithm."""
+"""AR Word Search Lab: the window. It knows nothing about any algorithm.
+
+Layout (like the Unity editor): top toolbar; camera views top left; timing, metrics and settings below them;
+the inspector (pipelines, stages, sliders) on the right.
+All processing runs in ui/engine.py on a background thread; this file only draws and sends commands.
+"""
+import copy
 import queue
-import threading
 import time
 import tkinter as tk
-import traceback
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -11,618 +15,732 @@ import cv2
 import numpy as np
 
 from ar_wordsearch.controller import Pipeline, build_stages
-from ar_wordsearch.core import StageContext, get, names
+from ar_wordsearch.controller.factory import DEFAULT_CHOICES
+from ar_wordsearch.core import describe, get, names
 from ar_wordsearch.evaluation import ConfusionMatrix, load_truth
-from ar_wordsearch.input_source import open_source
-from ar_wordsearch.input_source.camera import BACKENDS, DEFAULT_BACKEND, FORMATS, list_cameras
-from ar_wordsearch.models import Frame, PuzzleDefinition, RenderInput, SolverInput, State, TrackInput
-from ar_wordsearch.puzzle_loader.loader import load_words, parse_words
-from .widgets import ImageView, ParamPanel
+from ar_wordsearch.input_source.camera import DEFAULT_BACKEND
+from ar_wordsearch.models import PuzzleDefinition, State
+from . import theme as T
+from .engine import ROLES, Bundle, Engine, Slot
+from .source_dialog import SourceDialog
+from .widgets import LAYOUTS, ImageView, ParamPanel, Slider, ViewerArea, fmt
 
-ROLES = ["preprocess", "grid", "reader", "solver", "tracker", "render"]   # pipeline order
 ITEMS = ROLES + ["controller"]
-BUDGET_MS = 1000 / 15                                                      # the PDF's 15 FPS
+BUDGET_MS = 1000 / 15                                   # the PDF's 15 FPS
+
+
+def state_color(state: State) -> str:
+    return {State.SEARCH: T.MUTED, State.LOCK: T.WARN, State.READ: T.WARN,
+            State.TRACK: T.GOOD, State.LOST: T.BAD}[state]
 
 
 class Lab:
     def __init__(self, root: tk.Tk):
         self.root = root
-        root.title("AR Word Search LAB")
-        root.geometry("1500x880")
+        T.apply(root)
+        root.title("AR Word Search Lab")
+        root.geometry("1560x900")
+        root.minsize(1100, 640)
         root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.puzzle = PuzzleDefinition("none", [])
-        self.pipeline = Pipeline(build_stages(), self.puzzle)
-        self.source = None
-        self.frame: Frame | None = None          # the frame Inspect works on
-        self.views: dict[str, np.ndarray] = {}   # label -> image available in the View box
+        self.slots: list[Slot] = [Slot("A", Pipeline(build_stages(), self.puzzle))]
+        self.selected_slot = "A"
+        self.engine = Engine(self.slots)
         self.playing = False
-        self.writer = None
-        self.selected = ROLES[0]
-        self.truth = None                         # ground-truth letters, for the confusion matrix
-        self.confusion = ConfusionMatrix()
-        self._single: ConfusionMatrix | None = None   # the matrix of the last inspected frame
-        self._refresh_job = None
+        self.truth = None
+        self.camera_names: list[str] = []
+        self.view_label = ""
+        self.views_by_slot: dict[str, dict] = {}
+        self._seen_id = 0
+        self._last_info = 0.0
+        self._inspect_job = None
+        self._last_bundle: Bundle | None = None
 
-        self._cameras: list[int] = []
-        self._scan_results: queue.Queue = queue.Queue()
         self._build_ui()
-        self._scan_cameras()
-        self._update_stage_list()
-        self._select_role(self.selected)
+        self.source_dialog = SourceDialog(self)
+        self._rebuild_slots_ui()
+        self._on_role()
+        self._update_marks()
+        self.engine.start()
+        T.title_bar(root)
+        self.scan_cameras(DEFAULT_BACKEND)
+        self.root.bind_all("<space>", self._on_space)
+        self._poll()
 
-    # ---------- layout ----------
+    # =============================== layout ===============================
 
     def _build_ui(self) -> None:
         root = self.root
-        root.columnconfigure(1, weight=1)
-        root.rowconfigure(0, weight=1)
-        left, center, right = (ttk.Frame(root, padding=6) for _ in range(3))
-        left.grid(row=0, column=0, sticky="ns")
-        center.grid(row=0, column=1, sticky="nsew")
-        right.grid(row=0, column=2, sticky="ns")
-        self.status = tk.StringVar(value="Open a source to begin.")
-        ttk.Label(root, textvariable=self.status, relief="sunken", anchor="w",
-                  padding=3).grid(row=1, column=0, columnspan=3, sticky="ew")
-        self._build_left(left)
-        self._build_center(center)
-        self._build_right(right)
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(1, weight=1)
+        self._build_topbar()
+        def split(parent, orient):
+            return tk.PanedWindow(parent, orient=orient, sashwidth=8, bg=T.BG, bd=0, sashrelief="flat",
+                                  opaqueresize=False)     # drag a thin line, relayout once on release (no lag)
 
-    def _build_left(self, left) -> None:
-        source = ttk.LabelFrame(left, text="Source", padding=6)
-        source.pack(fill="x")
-        self.source_var = tk.StringVar(value="")            # what open_source() receives: "0", a path...
-        ttk.Label(source, text="Camera").grid(row=0, column=0, sticky="w")
-        self.camera_var = tk.StringVar(value="Scanning...")
-        self.camera_box = ttk.Combobox(source, textvariable=self.camera_var, state="readonly")
-        self.camera_box.grid(row=1, column=0, columnspan=2, sticky="ew")
-        self.camera_box.bind("<<ComboboxSelected>>", lambda e: self._open_camera())
-        ttk.Button(source, text="Refresh", command=self._scan_cameras).grid(row=1, column=2, sticky="ew", padx=(4, 0))
-        options = ttk.Frame(source)
-        options.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(3, 0))
-        ttk.Label(options, text="Backend").grid(row=0, column=0, sticky="w")
-        ttk.Label(options, text="Format").grid(row=0, column=1, sticky="w", padx=(6, 0))
-        self.backend_var = tk.StringVar(value=DEFAULT_BACKEND)
-        backend_box = ttk.Combobox(options, textvariable=self.backend_var, values=list(BACKENDS),
-                                   state="readonly", width=16)
-        backend_box.grid(row=1, column=0, sticky="ew")
-        backend_box.bind("<<ComboboxSelected>>", lambda e: self._scan_cameras())
-        self.format_var = tk.StringVar(value=FORMATS[0])
-        ttk.Combobox(options, textvariable=self.format_var, values=FORMATS, state="readonly",
-                     width=9).grid(row=1, column=1, sticky="ew", padx=(6, 0))
-        ttk.Button(source, text="Open camera", command=self._open_camera).grid(
-            row=3, column=0, columnspan=3, sticky="ew", pady=3)
-        ttk.Separator(source).grid(row=4, column=0, columnspan=3, sticky="ew", pady=3)
-        ttk.Button(source, text="Video / image...", command=self._pick_file).grid(row=5, column=0, columnspan=2, sticky="ew")
-        ttk.Button(source, text="Folder...", command=self._pick_folder).grid(row=5, column=2, sticky="ew", padx=(4, 0))
-        ttk.Label(source, text="Max width (0 = original)").grid(row=6, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        self.max_width_var = tk.IntVar(value=1280)
-        ttk.Spinbox(source, from_=0, to=4000, increment=160, textvariable=self.max_width_var,
-                    width=6).grid(row=6, column=2, pady=(4, 0))
-        for column in range(3):
-            source.columnconfigure(column, weight=1)
+        main = split(root, "horizontal")
+        main.grid(row=1, column=0, sticky="nsew", padx=8, pady=8)
+        work = split(main, "vertical")
+        cameras = self._card(work, "Cameras", "SAGE")
+        self._build_center(cameras).pack(fill="both", expand=True)
+        work.add(cameras, minsize=260, stretch="always")
+        results = self._card(work, "Results", "PEACH")
+        self._build_bottom(results).pack(fill="both", expand=True)
+        work.add(results, minsize=120, height=250, stretch="never")
+        main.add(work, minsize=600, stretch="always")
+        main.add(self._build_inspector(main), minsize=320, width=390, stretch="never")
+        self.status = tk.StringVar(value="Pick a source to begin.")
+        ttk.Label(root, textvariable=self.status, style="Bar.Muted.TLabel", padding=(14, 6)).grid(
+            row=2, column=0, sticky="ew")
 
-        words = ttk.LabelFrame(left, text="Words (one per line)", padding=6)
-        words.pack(fill="x", pady=6)
-        self.words_text = tk.Text(words, height=6, width=34)
-        self.words_text.pack(fill="x")
-        buttons = ttk.Frame(words)
-        buttons.pack(fill="x", pady=3)
-        ttk.Button(buttons, text="Load file...", command=self._load_words_file).pack(side="left")
-        ttk.Button(buttons, text="Apply", command=self._apply_words).pack(side="left", padx=4)
-        self.words_info = tk.StringVar(value="No words loaded")
-        ttk.Label(words, textvariable=self.words_info).pack(anchor="w")
-        truth = ttk.Frame(words)
-        truth.pack(fill="x", pady=(4, 0))
-        ttk.Button(truth, text="Ground truth...", command=self._load_truth).pack(side="left")
-        ttk.Button(truth, text="Save confusion", command=self._save_confusion).pack(side="left", padx=4)
-        ttk.Button(truth, text="Clear", command=self._clear_confusion).pack(side="left")
-        self.truth_info = tk.StringVar(value="No ground truth (grid.txt)")
-        ttk.Label(words, textvariable=self.truth_info).pack(anchor="w")
+    def _build_topbar(self) -> None:
+        bar = ttk.Frame(self.root, style="Bar.TFrame", padding=(12, 8))
+        bar.grid(row=0, column=0, sticky="ew")
+        bar.columnconfigure((0, 2), weight=1, uniform="side")
+        left, middle, right = (ttk.Frame(bar, style="Bar.TFrame") for _ in range(3))
+        left.grid(row=0, column=0, sticky="w")
+        middle.grid(row=0, column=1)
+        right.grid(row=0, column=2, sticky="e")
+        self.source_text = tk.StringVar(value="No source")
+        self.words_text = tk.StringVar(value="No words")
+        for text in (self.source_text, self.words_text):
+            ttk.Button(left, textvariable=text, style="Chip.TButton",
+                       command=self.show_source_dialog).pack(side="left", padx=(0, 6))
+        self.play_btn = ttk.Button(middle, text="Play", style="Accent.TButton", width=7, command=self.toggle_play)
+        self.play_btn.pack(side="left", padx=(0, 4))
+        for text, command in (("Step", lambda: self.engine.post(self.engine.step)),
+                              ("Prev", lambda: self.engine.post(self.engine.browse, -1)),
+                              ("Next", lambda: self.engine.post(self.engine.browse, 1)),
+                              ("Reset", self.reset)):
+            ttk.Button(middle, text=text, style="Ghost.TButton", width=5, command=command).pack(side="left")
 
-        stages = ttk.LabelFrame(left, text="Stages (click one to tune it)", padding=6)
-        stages.pack(fill="x")
-        self.stage_list = tk.Listbox(stages, height=len(ITEMS), exportselection=False)
-        self.stage_list.pack(fill="x")
-        self.stage_list.bind("<<ListboxSelect>>", self._on_stage_select)
-        self.impl_var = tk.StringVar()
-        self.impl_box = ttk.Combobox(stages, textvariable=self.impl_var, state="readonly")
-        self.impl_box.pack(fill="x", pady=(4, 0))
-        self.impl_box.bind("<<ComboboxSelected>>", self._change_impl)
-
-        params = ttk.LabelFrame(left, text="Parameters", padding=4)
-        params.pack(fill="both", expand=True, pady=6)
-        self.params = ParamPanel(params, self._schedule_refresh)
-        self.params.pack(fill="both", expand=True)
-
-    def _build_center(self, center) -> None:
-        bar = ttk.Frame(center)
-        bar.pack(fill="x")
-        self.play_btn = ttk.Button(bar, text="Play", command=self._toggle_play)
-        self.play_btn.pack(side="left")
-        for text, command in [("Step", self._step), ("< Prev", lambda: self._browse(-1)),
-                              ("Next >", lambda: self._browse(1)), ("Reset", self._reset)]:
-            ttk.Button(bar, text=text, command=command).pack(side="left", padx=2)
-        self.debug_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bar, text="Debug images (slower)",
-                        variable=self.debug_var).pack(side="left", padx=10)
-        self.record_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bar, text="Record input", variable=self.record_var).pack(side="left")
         self.force_var = tk.StringVar(value=State.SEARCH.value)
-        force = ttk.Combobox(bar, textvariable=self.force_var, values=[s.value for s in State],
-                             state="readonly", width=8)
-        force.pack(side="right")
-        force.bind("<<ComboboxSelected>>", self._force_state)
-        ttk.Label(bar, text="Force state:").pack(side="right", padx=4)
+        self.record_var = tk.BooleanVar(value=False)
+        self.debug_var = tk.BooleanVar(value=False)
+        options = ttk.Menubutton(right, text="Options")
+        options.pack(side="right")
+        self.menu = tk.Menu(options, tearoff=False, bd=0)
+        force = tk.Menu(self.menu, tearoff=False, bd=0)
+        for state in State:
+            force.add_radiobutton(label=state.value, value=state.value, variable=self.force_var,
+                                  command=lambda s=state: self.engine.post(self.engine.force, s))
+        self.menu.add_checkbutton(label="Debug images", variable=self.debug_var,
+                                  command=lambda: setattr(self.engine, "debug", self.debug_var.get()))
+        self.menu.add_checkbutton(label="Record", variable=self.record_var,
+                                  command=lambda: setattr(self.engine, "record", self.record_var.get()))
+        self.menu.add_cascade(label="Force state", menu=force)
+        self.menu.add_separator()
+        self.menu.add_command(label="Light mode", command=self.toggle_theme)
+        self.theme_item = self.menu.index("end")
+        options.configure(menu=self.menu)
+        self._color_menus()
+        self.perf_label = tk.Label(right, text="", bg=T.PANEL, fg=T.MUTED, font=("Segoe UI", 10))
+        self.perf_label.pack(side="right", padx=(0, 14))
+        self.state_label = tk.Label(right, text="SEARCH", bg=T.PANEL, fg=T.MUTED, font=("Segoe UI", 11, "bold"))
+        self.state_label.pack(side="right", padx=(0, 10))
 
-        views = ttk.Frame(center)
-        views.pack(fill="x", pady=4)
-        ttk.Label(views, text="View:").pack(side="left")
+    def _color_menus(self) -> None:
+        for menu in (self.menu, *self.menu.winfo_children()):
+            menu.configure(bg=T.RAISED, fg=T.TEXT, activebackground=T.ACCENT_DIM, activeforeground=T.TEXT,
+                           selectcolor=T.TEXT)
+
+    def _card(self, parent, title: str, marker: str) -> tk.Frame:
+        """A bordered box with a header strip; the colored tab tells the areas apart."""
+        box = tk.Frame(parent, bg=T.PANEL, highlightthickness=1, highlightbackground=T.BORDER,
+                       highlightcolor=T.BORDER)
+        head = tk.Frame(box, bg=T.RAISED)
+        head.pack(fill="x")
+        tk.Frame(head, bg=getattr(T, marker), width=6).pack(side="left", fill="y")
+        tk.Label(head, text=title, bg=T.RAISED, fg=T.TEXT, font=("Segoe UI", 10, "bold"),
+                 padx=10, pady=4).pack(side="left")
+        return box
+
+    def _build_inspector(self, parent) -> ttk.Frame:
+        left = ttk.Frame(parent, style="Panel.TFrame")
+        left.configure(style="TFrame")
+        pipes = self._card(left, "Pipelines", "LILAC")
+        pipes.pack(fill="x")
+        stages = self._card(left, "Stages", "LILAC")
+        stages.pack(fill="x", pady=8)
+        settings = self._card(left, "Parameters", "LILAC")
+        settings.pack(fill="both", expand=True)
+        head = ttk.Frame(pipes, style="Panel.TFrame", padding=(10, 6, 10, 0))
+        head.pack(fill="x")
+        ttk.Button(head, text="Remove", style="Ghost.TButton", command=self.remove_slot).pack(side="right")
+        ttk.Button(head, text="Duplicate", style="Ghost.TButton", command=self.duplicate_slot).pack(side="right")
+        self.chips = ttk.Frame(pipes, style="Panel.TFrame", padding=(14, 4, 12, 0))
+        self.chips.pack(fill="x")
+        self.slot_var = tk.StringVar(value="A")
+        self.summary_var = tk.StringVar()
+        ttk.Label(pipes, textvariable=self.summary_var, style="Panel.Muted.TLabel", padding=(14, 8, 14, 10),
+                  wraplength=340, font=("Segoe UI", 9)).pack(fill="x")
+        nav = ttk.Frame(stages, style="Panel.TFrame", padding=(8, 8))
+        nav.pack(fill="x")
+        nav.columnconfigure((0, 1), weight=1, uniform="nav")
+        self.role_var = tk.StringVar(value=ROLES[0])
+        self.nav_buttons = {}
+        for index, role in enumerate(ITEMS):
+            button = ttk.Radiobutton(nav, text=role, value=role, variable=self.role_var,
+                                     style="Nav.TRadiobutton", command=self._on_role)
+            button.grid(row=index // 2, column=index % 2, sticky="ew", padx=2, pady=1)
+            self.nav_buttons[role] = button
+        main = ttk.Frame(settings, style="Panel.TFrame")
+        main.pack( fill="both", expand=True)
+        top = ttk.Frame(main, style="Panel.TFrame", padding=(14, 12, 14, 2))
+        top.pack(fill="x")
+        self.role_title = ttk.Label(top, text="", style="Title.TLabel")
+        self.role_title.pack(side="left")
+        self.impl_var = tk.StringVar()
+        self.impl_box = ttk.Combobox(top, textvariable=self.impl_var, state="readonly", width=14)
+        self.impl_box.pack(side="right")
+        self.impl_box.bind("<<ComboboxSelected>>", self._on_impl)
+        self.params = ParamPanel(main, self._on_param)
+        self.params.pack(fill="both", expand=True)
+        return left
+
+    def _build_center(self, parent) -> ttk.Frame:
+        center = ttk.Frame(parent, style="TFrame")
+        bar = ttk.Frame(center, style="TFrame", padding=(12, 10, 12, 8))
+        bar.pack(fill="x")
+        ttk.Label(bar, text="View", style="Muted.TLabel").pack(side="left")
         self.view_var = tk.StringVar()
-        self.view_box = ttk.Combobox(views, textvariable=self.view_var, state="readonly", width=44)
-        self.view_box.pack(side="left", padx=4)
-        self.view_box.bind("<<ComboboxSelected>>", self._on_view_selected)
-        ttk.Button(views, text="Save view", command=self._save_view).pack(side="left")
+        self.view_box = ttk.Combobox(bar, textvariable=self.view_var, state="readonly", width=34)
+        self.view_box.pack(side="left", padx=8)
+        self.view_box.bind("<<ComboboxSelected>>", self._on_view)
+        ttk.Button(bar, text="Save view", style="Ghost.TButton", command=self.save_view).pack(side="left")
+        self.layout_var = tk.StringVar(value=LAYOUTS[0])
+        layout = ttk.Combobox(bar, textvariable=self.layout_var, values=LAYOUTS, state="readonly", width=13)
+        layout.pack(side="right")
+        layout.bind("<<ComboboxSelected>>", lambda e: self.viewer.set_layout(self.layout_var.get()))
+        ttk.Label(bar, text="Layout", style="Muted.TLabel").pack(side="right", padx=(10, 6))
+        self.hint = ttk.Label(bar, text="", style="Faint.TLabel")
+        self.hint.pack(side="right")
+        self.viewer = ViewerArea(center, self.select_slot)
+        self.viewer.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        return center
 
-        self.image_view = ImageView(center)
-        self.image_view.pack(fill="both", expand=True)
+    def _build_bottom(self, parent) -> ttk.Frame:
+        right = ttk.Frame(parent, style="Panel.TFrame")
+        tabs = ttk.Frame(right, style="Panel.TFrame", padding=(10, 10, 10, 0))
+        tabs.pack(fill="x")
+        self.tab_var = tk.StringVar(value="Timing")
+        for text in ("Timing", "Metrics", "Settings"):
+            ttk.Radiobutton(tabs, text=text, value=text, variable=self.tab_var, style="Tab.TRadiobutton",
+                            command=self._show_tab).pack(side="left", padx=2)
+        ttk.Separator(right).pack(fill="x", pady=(8, 0))
+        self.tab_frames: dict[str, ttk.Frame] = {}
 
-    def _build_right(self, right) -> None:
-        ttk.Label(right, text="FSM state (Play and Step)").pack(anchor="w")
-        self.state_var = tk.StringVar(value=State.SEARCH.value)
-        ttk.Label(right, textvariable=self.state_var, font=("Segoe UI", 20, "bold")).pack(anchor="w")
-        self.fps_var = tk.StringVar()
-        ttk.Label(right, textvariable=self.fps_var).pack(anchor="w")
-        self.timing = ttk.Treeview(right, columns=("stage", "ms"), show="headings", height=7)
-        self.timing.heading("stage", text="Stage")
-        self.timing.heading("ms", text="ms")
-        self.timing.column("stage", width=170)
-        self.timing.column("ms", width=70, anchor="e")
-        self.timing.pack(fill="x", pady=6)
-        self.budget_label = ttk.Label(right, text="")
-        self.budget_label.pack(anchor="w")
-        ttk.Label(right, text="Metrics / errors").pack(anchor="w", pady=(8, 0))
-        self.metrics_text = tk.Text(right, width=42, height=18, state="disabled", wrap="word")
-        self.metrics_text.pack(fill="both", expand=True)
+        frame = self.tab_frames["Timing"] = ttk.Frame(right, style="Panel.TFrame")
+        self.timing_tree = self._make_tree(frame)
+        self.budget_label = tk.Label(frame, text="", bg=T.PANEL, fg=T.MUTED, anchor="w", padx=14, pady=10)
+        self.budget_label.pack(fill="x")
 
-    # ---------- source and words ----------
+        frame = self.tab_frames["Metrics"] = ttk.Frame(right, style="Panel.TFrame")
+        self.metrics = tk.Text(frame, bg=T.PANEL, fg=T.TEXT, relief="flat", bd=0, font=T.MONO, wrap="word",
+                               padx=14, pady=12, highlightthickness=0, state="disabled")
+        self.metrics.pack(fill="both", expand=True)
 
-    def _scan_cameras(self) -> None:
-        """Probe camera indexes in a background thread (it can take seconds), then fill the list."""
-        self._stop_play()
-        if self.source is not None:                 # an open camera cannot be probed, so let it go first
-            self.source.release()
-            self.source = None
-        self.camera_var.set("Scanning...")
-        self.camera_box.config(values=[])
-        backend = self.backend_var.get()
-        threading.Thread(target=lambda: self._scan_results.put(list_cameras(backend=backend)), daemon=True).start()
-        self.root.after(200, self._poll_scan)
+        frame = self.tab_frames["Settings"] = ttk.Frame(right, style="Panel.TFrame")
+        row = ttk.Frame(frame, style="Panel.TFrame", padding=(12, 8, 12, 4))
+        row.pack(fill="x")
+        self.all_settings = tk.BooleanVar(value=False)
+        ttk.Checkbutton(row, text="Show every setting", variable=self.all_settings, style="Panel.TCheckbutton",
+                        command=self._refresh_settings).pack(side="left")
+        self.settings_tree = self._make_tree(frame)
+        self._show_tab()
+        return right
 
-    def _poll_scan(self) -> None:
-        try:
-            self._cameras = self._scan_results.get_nowait()
-        except queue.Empty:
-            self.root.after(200, self._poll_scan)
+    def _make_tree(self, parent) -> ttk.Treeview:
+        tree = ttk.Treeview(parent, show="headings", selectmode="none")
+        tree.tag_configure("default", foreground=T.MUTED)
+        tree.tag_configure("changed", foreground=T.TEXT)
+        tree.tag_configure("diff", foreground=T.WARN)
+        tree.tag_configure("total", foreground=T.TEXT)
+        tree.pack(fill="both", expand=True, padx=(8, 4))
+        return tree
+
+    def _show_tab(self) -> None:
+        for frame in self.tab_frames.values():
+            frame.pack_forget()
+        self.tab_frames[self.tab_var.get()].pack(fill="both", expand=True)
+
+    # ================================ theme ================================
+
+    def toggle_theme(self) -> None:
+        colors = T.set_mode("light" if T.MODE == "dark" else "dark")
+        T.apply(self.root)
+        self._recolor(self.root, colors)
+        for tree in (self.timing_tree, self.settings_tree):
+            for tag, color in (("default", T.MUTED), ("changed", T.TEXT), ("diff", T.WARN), ("total", T.TEXT)):
+                tree.tag_configure(tag, foreground=color)
+        self.menu.entryconfigure(self.theme_item, label="Light mode" if T.MODE == "dark" else "Dark mode")
+        self._color_menus()
+        T.title_bar(self.root)
+        T.title_bar(self.source_dialog)
+
+    def _recolor(self, widget, colors: dict[str, str]) -> None:
+        """Plain tk widgets do not follow ttk styles, so their colors are swapped one by one."""
+        for option in ("bg", "fg", "insertbackground", "highlightbackground", "highlightcolor"):
+            try:
+                value = str(widget.cget(option))
+                if value in colors:
+                    widget.configure(**{option: colors[value]})
+            except tk.TclError:
+                pass
+        if isinstance(widget, ttk.Combobox):             # its dropdown list is created once by Tk
+            popdown = self.root.tk.call("ttk::combobox::PopdownWindow", widget)
+            self.root.tk.call(f"{popdown}.f.l", "configure", "-background", T.RAISED, "-foreground", T.TEXT,
+                              "-selectbackground", T.ACCENT_DIM, "-selectforeground", T.TEXT)
+        if isinstance(widget, Slider):
+            widget._redraw()
+        if isinstance(widget, ImageView):
+            widget._draw()
+        for child in widget.winfo_children():
+            self._recolor(child, colors)
+
+    # ============================== pipelines ==============================
+
+    def current_slot(self) -> Slot:
+        return next(s for s in self.slots if s.name == self.selected_slot)
+
+    def _rebuild_slots_ui(self) -> None:
+        for child in self.chips.winfo_children():
+            child.destroy()
+        for slot in self.slots:
+            ttk.Radiobutton(self.chips, text=slot.name, value=slot.name, variable=self.slot_var,
+                            style="Chip.TRadiobutton",
+                            command=lambda: self.select_slot(self.slot_var.get())).pack(side="left", padx=(0, 6))
+        self.slot_var.set(self.selected_slot)
+        self.viewer.set_slots([s.name for s in self.slots], self.selected_slot)
+        self.hint.config(text="click an image to select its pipeline" if len(self.slots) > 1 else "")
+        columns = ["stage"] + [s.name for s in self.slots]
+        for tree, first in ((self.timing_tree, 110), (self.settings_tree, 150)):
+            tree.configure(columns=columns)
+            for column in columns:
+                tree.heading(column, text="" if column == "stage" else column, anchor="w")
+                tree.column(column, width=first if column == "stage" else 70, anchor="w", stretch=column != "stage")
+        self._refresh_settings()
+
+    def select_slot(self, name: str) -> None:
+        self.selected_slot = name
+        self.slot_var.set(name)
+        self.viewer.mark_selected(name)
+        self._show_params()
+        self._update_marks()
+        self._update_badges()
+
+    def duplicate_slot(self) -> None:
+        if len(self.slots) >= 6:
             return
-        names = [f"Camera {index}" for index in self._cameras]
-        self.camera_box.config(values=names)
-        self.camera_var.set(names[0] if names else "No camera found")
-        if not names:
-            self.status.set("No camera found. Check that no other program uses it, then press Refresh.")
+        source = self.current_slot()
+        base = source.pipeline
+        stages = base.stages
+        pipeline = Pipeline(build_stages({r: s.name for r, s in stages.items()},
+                                         {r: copy.deepcopy(s.config) for r, s in stages.items()}),
+                            self.puzzle, copy.deepcopy(base.config))
+        name = next(letter for letter in "ABCDEF" if letter not in {s.name for s in self.slots})
+        self.slots.append(Slot(name, pipeline))
+        self.selected_slot = name
+        self._rebuild_slots_ui()
+        self._show_params()
+        self._update_marks()
+        self.status.set(f"Pipeline {name} is a copy of {source.name} with the same settings. "
+                        "Change it, then compare.")
+        self.request_inspect()
 
-    def _open_camera(self) -> None:
-        text = self.camera_var.get()
-        if not text.startswith("Camera "):
-            messagebox.showinfo("Camera", "No camera selected. Press Refresh to scan again.")
+    def remove_slot(self) -> None:
+        if len(self.slots) <= 1:
             return
-        self.source_var.set(f"{text.split()[1]}:{self.backend_var.get()}:{self.format_var.get()}")
-        self._open_source(autoplay=True)
+        self.slots[:] = [s for s in self.slots if s.name != self.selected_slot]
+        self.selected_slot = self.slots[0].name
+        self._rebuild_slots_ui()
+        self._show_params()
+        self._update_marks()
+        self.request_inspect()
 
-    def _pick_folder(self) -> None:
-        path = filedialog.askdirectory()
-        if path:
-            self.source_var.set(path)
-            self._open_source()
+    # ======================== stage selection and tuning ========================
 
-    def _pick_file(self) -> None:
-        path = filedialog.askopenfilename(filetypes=[
-            ("Images or video", "*.jpg *.jpeg *.png *.bmp *.webp *.mp4 *.avi *.mov *.mkv"),
-            ("All files", "*.*")])
-        if path:
-            self.source_var.set(path)
-            self._open_source()
+    def _on_role(self) -> None:
+        self.engine.role = self.role_var.get()
+        self.view_label = ""                       # let the new stage choose its own view
+        self._show_params()
+        self.request_inspect()
 
-    def _open_source(self, autoplay: bool = False) -> None:
-        self._stop_play()
-        try:
-            width = int(self.max_width_var.get())
-        except tk.TclError:
-            width = 1280
-        if self.source is not None:
-            self.source.release()
-            self.source = None
-        try:
-            self.source = open_source(self.source_var.get().strip(), width)
-        except Exception as error:
-            messagebox.showerror("Cannot open source", str(error))
+    def _show_params(self) -> None:
+        slot, role = self.current_slot(), self.role_var.get()
+        if role == "controller":
+            config = slot.pipeline.config
+            self.impl_box.config(values=[], state="disabled")
+            self.impl_var.set("")
+            self.role_title.config(text="controller")
+        else:
+            stage = slot.pipeline.stages[role]
+            config = stage.config
+            self.impl_box.config(values=names(role), state="readonly")
+            self.impl_var.set(stage.name)
+            self.role_title.config(text=role + ("  (stub)" if stage.is_stub else ""))
+        self.params.show(config)
+
+    def _on_impl(self, event=None) -> None:
+        slot, role = self.current_slot(), self.role_var.get()
+        if role == "controller" or self.impl_var.get() == slot.pipeline.stages[role].name:
             return
-        self.pipeline.reset()
-        self.view_var.set("")                       # show the live output of the new source
-        info = self.source.info()
-        # Image folders are independent photos, so the motion check makes no sense for them.
-        config = self.pipeline.stages["preprocess"].config
-        if hasattr(config, "check_motion"):
-            config.check_motion = info.kind != "folder"
-            if self.selected == "preprocess":
-                self.params.show(config)
-        length = f", {info.length} frames" if info.length else ""
-        self.status.set(f"{info.kind}: {info.name}  {info.width}x{info.height}{length}")
-        self._load_frame(self.source.read())
-        if autoplay or info.kind == "camera":        # a camera is only useful live
-            self._toggle_play()
+        slot.pipeline.stages[role] = get(role, self.impl_var.get())()      # fresh config with its defaults
+        self._show_params()
+        self._update_marks()
+        self._refresh_settings()
+        self.request_inspect()
 
-    def _load_truth(self) -> None:
-        path = filedialog.askopenfilename(title="grid.txt (true letters, one row per line)",
+    def _on_param(self, spec, value) -> None:
+        self._update_marks()
+        self._refresh_settings()
+        self.request_inspect()
+
+    def request_inspect(self) -> None:
+        """Paused: re-run the selected stage on the current frame. Playing picks changes up by itself."""
+        if self.playing:
+            return
+        if self._inspect_job is not None:
+            self.root.after_cancel(self._inspect_job)
+        self._inspect_job = self.root.after(150, self._send_inspect)      # wait while a slider is dragged
+
+    def _send_inspect(self) -> None:
+        self._inspect_job = None
+        self.engine.role = self.role_var.get()
+        self.engine.request_inspect()
+
+    # ----- what is applied: markers, summary, settings table -----
+
+    @staticmethod
+    def _config_of(slot: Slot, role: str):
+        return slot.pipeline.config if role == "controller" else slot.pipeline.stages[role].config
+
+    def _changed(self, slot: Slot, role: str) -> int:
+        config = self._config_of(slot, role)
+        return sum(getattr(config, s.name) != s.default for s in describe(type(config)))
+
+    def _update_marks(self) -> None:
+        slot = self.current_slot()
+        parts, total = [], 0
+        for role in ITEMS:
+            count = self._changed(slot, role)
+            total += count
+            text = role
+            if count:
+                text += f"   {count}"
+            if role != "controller" and slot.pipeline.stages[role].is_stub:
+                text += "   stub"
+            self.nav_buttons[role].config(text=text)
+            if role != "controller" and slot.pipeline.stages[role].name != DEFAULT_CHOICES[role]:
+                parts.append(f"{role} uses '{slot.pipeline.stages[role].name}'")
+        if not parts and not total:
+            summary = f"Pipeline {slot.name}: every setting is at its default."
+        else:
+            summary = f"Pipeline {slot.name}: " + ", ".join(parts + ([f"{total} setting{'s' if total != 1 else ''} "
+                                                                    "changed from default"] if total else []))
+        self.summary_var.set(summary + "  Changed ones are highlighted; see the Settings tab to compare pipelines.")
+
+    def _slot_settings(self, slot: Slot) -> dict[str, tuple[str, bool]]:
+        out: dict[str, tuple[str, bool]] = {}
+        for role in ITEMS:
+            if role != "controller":
+                stage = slot.pipeline.stages[role]
+                out[role] = (stage.name, stage.name != DEFAULT_CHOICES[role])
+            config = self._config_of(slot, role)
+            for spec in describe(type(config)):
+                value = getattr(config, spec.name)
+                out[f"{role}.{spec.name}"] = (fmt(value), value != spec.default)
+        return out
+
+    def _refresh_settings(self) -> None:
+        tree = self.settings_tree
+        tree.delete(*tree.get_children())
+        per_slot = [self._slot_settings(s) for s in self.slots]
+        labels: list[str] = []
+        for settings in per_slot:
+            labels += [label for label in settings if label not in labels]
+        for label in labels:
+            cells = [settings.get(label, ("-", False)) for settings in per_slot]
+            changed = any(c[1] for c in cells)
+            if "." in label and not changed and not self.all_settings.get():
+                continue
+            tag = "diff" if len({c[0] for c in cells}) > 1 else "changed" if changed else "default"
+            tree.insert("", "end", values=[label, *[c[0] for c in cells]], tags=(tag,))
+
+    # =============================== source ===============================
+
+    def show_source_dialog(self) -> None:
+        self.source_dialog.show()
+        T.title_bar(self.source_dialog)
+
+    def open_source(self, spec: str) -> None:
+        self.view_label = ""
+        self.status.set("Opening source...")
+        self.engine.post(self.engine.open, spec, self.source_dialog.max_width())
+        self.source_dialog.withdraw()
+
+    def scan_cameras(self, backend: str) -> None:
+        self.engine.post(self.engine.scan, backend)
+
+    def set_puzzle(self, puzzle: PuzzleDefinition) -> None:
+        self.puzzle = puzzle
+        for slot in self.slots:
+            slot.pipeline.puzzle = puzzle
+        self.words_text.set(f"{len(puzzle.words)} words")
+        self.source_dialog.words_info.set(f"{puzzle.puzzle_id}: {len(puzzle.words)} words")
+        self.request_inspect()
+
+    def load_truth(self) -> None:
+        path = filedialog.askopenfilename(parent=self.source_dialog, title="grid.txt (true letters, one row per line)",
                                           filetypes=[("Text", "*.txt"), ("All files", "*.*")])
         if not path:
             return
         try:
             self.truth = load_truth(path)
         except (ValueError, OSError) as error:
-            messagebox.showerror("Ground truth", str(error))
+            messagebox.showerror("Ground truth", str(error), parent=self.source_dialog)
             return
-        self.confusion.clear()
-        self.truth_info.set(f"Truth: {len(self.truth)}x{len(self.truth[0])} letters. "
-                            "View 'reader: confusion matrix' (live: accumulates)")
-        self._schedule_refresh()
+        self.clear_confusion()
+        self.source_dialog.truth_info.set(f"{len(self.truth)}x{len(self.truth[0])} letters. "
+                                          "Pick the view 'reader: confusion matrix'.")
+        self.request_inspect()
 
-    def _save_confusion(self) -> None:
-        matrix = self.confusion if self.confusion.readings else self._single
+    def save_confusion(self) -> None:
+        slot = self.current_slot()
+        matrix = slot.confusion if slot.confusion.readings else slot.single
         if matrix is None:
-            messagebox.showinfo("Confusion matrix", "Nothing to save yet: load a ground truth, then Play "
-                                "until the grid is read (or inspect the reader stage on a frame).")
+            messagebox.showinfo("Confusion matrix", "Nothing to save yet: load a ground truth, then Play until "
+                                "the grid is read (or inspect the reader stage on a frame).",
+                                parent=self.source_dialog)
             return
-        paths = matrix.save(Path("results"), time.strftime("confusion_%Y%m%d_%H%M%S"))
+        paths = matrix.save(Path("results"), time.strftime(f"confusion_{slot.name}_%Y%m%d_%H%M%S"))
         self.status.set(f"Saved {', '.join(p.name for p in paths)} in the results folder")
 
-    def _clear_confusion(self) -> None:
-        self.confusion.clear()
-        self.status.set("Confusion matrix cleared")
+    def clear_confusion(self) -> None:
+        for slot in self.slots:
+            slot.confusion.clear()
+            slot.single = None
 
-    def _load_words_file(self) -> None:
-        path = filedialog.askopenfilename(filetypes=[("Text", "*.txt"), ("All files", "*.*")])
-        if not path:
-            return
-        try:
-            puzzle = load_words(path)
-        except (ValueError, OSError) as error:
-            messagebox.showerror("Words file", str(error))
-            return
-        self.words_text.delete("1.0", "end")
-        self.words_text.insert("1.0", "\n".join(puzzle.words))    # shows the cleaned words
-        self._set_puzzle(puzzle)
+    # =============================== transport ===============================
 
-    def _apply_words(self) -> None:
-        try:
-            puzzle = parse_words(self.words_text.get("1.0", "end"), "typed")
-        except ValueError as error:
-            messagebox.showerror("Words", str(error))
-            return
-        self._set_puzzle(puzzle)
-
-    def _set_puzzle(self, puzzle: PuzzleDefinition) -> None:
-        self.puzzle = puzzle
-        self.pipeline.puzzle = puzzle
-        self.words_info.set(f"{puzzle.puzzle_id}: {len(puzzle.words)} words")
-        self._schedule_refresh()
-
-    # ---------- stage selection and tuning ----------
-
-    def _update_stage_list(self) -> None:
-        index = ITEMS.index(self.selected)
-        self.stage_list.delete(0, "end")
-        for role in ITEMS:
-            stub = role in self.pipeline.stages and self.pipeline.stages[role].is_stub
-            self.stage_list.insert("end", f"{role}   [STUB]" if stub else role)
-        self.stage_list.selection_set(index)
-
-    def _on_stage_select(self, event=None) -> None:
-        selection = self.stage_list.curselection()
-        if selection:
-            self._select_role(ITEMS[selection[0]])
-
-    def _select_role(self, role: str) -> None:
-        self.selected = role
-        if role == "controller":
-            self.impl_var.set("")
-            self.impl_box.config(values=[], state="disabled")
-            self.params.show(self.pipeline.config)
+    def toggle_play(self) -> None:
+        if self.playing:
+            self.engine.post(self.engine.set_playing, False)
+        elif self.engine.source is None and self.engine.frame is None:
+            self.show_source_dialog()
         else:
-            stage = self.pipeline.stages[role]
-            self.impl_box.config(values=names(role), state="readonly")
-            self.impl_var.set(stage.name)
-            self.params.show(stage.config)
-        self.view_var.set("")                       # let the new stage choose its own view
-        self._schedule_refresh()
+            self.engine.post(self.engine.set_playing, True)
 
-    def _change_impl(self, event=None) -> None:
-        role = self.selected
-        self.pipeline.stages[role] = get(role, self.impl_var.get())()
-        self._update_stage_list()
-        self.params.show(self.pipeline.stages[role].config)
-        self._schedule_refresh()
+    def reset(self) -> None:
+        self.engine.post(self.engine.reset)
 
-    # ---------- inspect: one frame, real upstream stages, up to the selected stage ----------
-
-    def _schedule_refresh(self) -> None:
-        if self.playing:                            # Play picks up new settings on the next frame
+    def _on_space(self, event) -> None:
+        if event.widget.winfo_class() in ("Text", "TEntry", "Entry", "TCombobox", "TSpinbox"):
             return
-        if self._refresh_job is not None:
-            self.root.after_cancel(self._refresh_job)
-        self._refresh_job = self.root.after(150, self._refresh)     # wait while a slider is dragged
+        self.toggle_play()
 
-    def _refresh(self) -> None:
-        self._refresh_job = None
-        if self.frame is None or self.playing:
-            return
-        role = self.selected
-        if role == "controller":
-            self._show_views({"Input frame": self.frame.image}, "Input frame")
-            return
+    # ================================ results ================================
+
+    def _poll(self) -> None:
         try:
-            results = self._inspect(role)
-        except Exception as error:
-            self._report_error(error)
-            self._show_views({"Input frame": self.frame.image}, "Input frame")
-            return
-        views = self._collect_views(self.frame, results, debug=True)
-        self._show_views(views, self._preferred_view(views, role))
-        self._update_info(results)
-        if role in results:
-            self.status.set(f"Inspected '{role}' on frame {self.frame.frame_id} {self.frame.name}")
-        else:
-            self.status.set(f"'{role}' was not run: no grid was found in this frame.")
+            while True:
+                self._on_event(*self.engine.events.get_nowait())
+        except queue.Empty:
+            pass
+        bundle = self.engine.latest
+        if bundle is not None and self.engine.latest_id != self._seen_id:
+            self._seen_id = self.engine.latest_id
+            self._on_bundle(bundle)
+        self.root.after(30, self._poll)
 
-    def _inspect(self, role: str) -> dict:
-        ctx = StageContext(debug=True)
-        stages = self.pipeline.stages
-        for stage in stages.values():
-            stage.reset()                           # a single frame has no "previous frame"
-        results: dict = {}
+    def _on_event(self, kind: str, value) -> None:
+        if kind == "source":
+            if value is None:
+                self.source_text.set("No source")
+            else:
+                length = f", {value.length} frames" if value.length else ""
+                self.source_text.set(f"{value.kind}  {value.name}  {value.width}x{value.height}")
+                self.status.set(f"{value.kind}: {value.name}  {value.width}x{value.height}{length}")
+        elif kind == "status":
+            self.status.set(value)
+        elif kind == "error":
+            self._show_error(value)
+        elif kind == "playing":
+            self.playing = value
+            self.play_btn.config(text="Pause" if value else "Play")
+        elif kind == "cameras":
+            self.camera_names = [f"Camera {i}" for i in value]
+            self.source_dialog.set_cameras(self.camera_names)
+            self.status.set(f"{len(self.camera_names)} camera(s) found" if self.camera_names
+                            else "No camera found. Check that no other program uses it, then Rescan.")
+        elif kind == "reset":
+            self.state_label.config(text="SEARCH", fg=T.MUTED)
+            self.perf_label.config(text="")
 
-        def run(name, inp):
-            results[name] = stages[name].run(inp, ctx)
-            return results[name].output
+    def _show_error(self, text: str) -> None:
+        self.status.set("ERROR: " + (text.strip().splitlines() or ["?"])[-1])
+        self._set_metrics(text)
+        self.tab_var.set("Metrics")
+        self._show_tab()
 
-        frame = self.frame
-        pre = run("preprocess", frame)
-        if role == "preprocess":
-            return results
-        grid = run("grid", pre)
-        if role == "grid" or not grid.found:
-            return results
-        letters = run("reader", grid)
-        if role == "reader":
-            return results
-        solution = run("solver", SolverInput(letters, self.puzzle))
-        if role == "solver":
-            return results
-        track = run("tracker", TrackInput(pre, start_from=grid))
-        if role == "tracker":
-            return results
-        homography = track.homography if track.ok else grid.homography
-        run("render", RenderInput(frame, homography, grid, solution, "INSPECT", 0.0))
-        return results
+    def _on_bundle(self, bundle: Bundle) -> None:
+        self._last_bundle = bundle
+        live = bundle.mode == "live"
+        per_slot: dict[str, dict] = {}
+        for slot in self.slots:
+            result = bundle.slots.get(slot.name)
+            if result is None:
+                continue
+            if result.error:
+                self._show_error(f"Pipeline {slot.name}\n{result.error}")
+            solver = result.results.get("solver")
+            if solver is not None:
+                matches = solver.output.matches
+                slot.words = f"{sum(m.status == 'found' for m in matches)}/{len(matches)}"
+            per_slot[slot.name] = self._collect_views(slot, bundle, result, live)
+        self.views_by_slot = per_slot
+        labels: list[str] = []
+        for views in per_slot.values():
+            labels += [label for label in views if label not in labels]
+        self.view_box["values"] = labels
+        if self.view_label not in labels:
+            self.view_label = self._preferred(labels, live)
+        self.view_var.set(self.view_label)
+        self._show_views(bundle, live)
+        self._update_info(bundle, live)
 
-    # ---------- views ----------
+    def _preferred(self, labels: list[str], live: bool) -> str:
+        if live and "AR output" in labels:
+            return "AR output"
+        role = self.role_var.get()
+        for label in labels:
+            if label.startswith(f"{role}: "):
+                return label
+        if role == "render" and "AR output" in labels:
+            return "AR output"
+        return "Input frame" if "Input frame" in labels else (labels[0] if labels else "")
 
-    def _collect_views(self, frame: Frame, results: dict, debug: bool, accumulate: bool = False) -> dict:
+    def _collect_views(self, slot: Slot, bundle: Bundle, result, live: bool) -> dict:
+        frame, results = bundle.frame, result.results
         views = {"Input frame": frame.image}
         for role in ROLES:
             if role not in results:
                 continue
             for name, image in results[role].debug_images.items():
                 views[f"{role}: {name}"] = image
-            if role == "grid" and debug:            # a convenience drawn by the UI, not by the stage
+            if role == "grid" and bundle.debug:        # a convenience drawn by the UI, not by the stage
                 grid = results["grid"].output
                 if grid.found and grid.corners is not None:
                     overlay = frame.image.copy()
-                    cv2.polylines(overlay, [grid.corners.astype(np.int32).reshape(-1, 1, 2)],
-                                  True, (0, 255, 0), 3)
+                    cv2.polylines(overlay, [grid.corners.astype(np.int32).reshape(-1, 1, 2)], True, (0, 255, 0), 3)
                     views["grid: corners on frame"] = overlay
-        if self.truth is not None:                      # evaluation: needs the true letters
-            if accumulate:                              # live: add each reading to the running matrix
+        if self.truth is not None:                       # evaluation needs the true letters
+            if live:
                 if "reader" in results:
-                    self.confusion.add(results["reader"].output, self.truth, f"frame {frame.frame_id}")
-                if self.confusion.readings:
-                    views["reader: confusion matrix"] = self.confusion.render()
-            elif "reader" in results:                   # inspecting one frame: show only that frame
+                    slot.confusion.add(results["reader"].output, self.truth, f"frame {frame.frame_id}")
+                if slot.confusion.readings:
+                    views["reader: confusion matrix"] = slot.confusion.render()
+            elif "reader" in results:
                 single = ConfusionMatrix()
                 if single.add(results["reader"].output, self.truth, f"frame {frame.frame_id}") is not None:
                     views["reader: confusion matrix"] = single.render()
-                    self._single = single
+                    slot.single = single
         if "render" in results:
             views["AR output"] = results["render"].output.image
         return views
 
-    @staticmethod
-    def _preferred_view(views: dict, role: str) -> str:
-        for label in views:
-            if label.startswith(f"{role}: "):
-                return label
-        return "AR output" if role == "render" else "Input frame"
+    def _show_views(self, bundle: Bundle, live: bool) -> None:
+        images, captions = {}, {}
+        for slot in self.slots:
+            images[slot.name] = self.views_by_slot.get(slot.name, {}).get(self.view_label)
+            result = bundle.slots.get(slot.name)
+            caption = slot.name
+            if live and result is not None and result.state is not None:
+                caption += f"   {result.state.value}   {result.fps:.0f} fps"
+            if slot.words:
+                caption += f"   words {slot.words}"
+            captions[slot.name] = caption
+        self.viewer.show(images, captions)
 
-    def _show_views(self, views: dict, prefer: str) -> None:
-        self.views = views
-        self.view_box["values"] = list(views)
-        label = self.view_var.get()
-        if label not in views:                      # keep the user's choice while it still exists
-            label = prefer if prefer in views else "Input frame"
-        self.view_var.set(label)
-        self.image_view.show(views[label])
+    def _on_view(self, event=None) -> None:
+        self.view_label = self.view_var.get()
+        if self._last_bundle is not None:
+            self._show_views(self._last_bundle, self._last_bundle.mode == "live")
 
-    def _on_view_selected(self, event=None) -> None:
-        image = self.views.get(self.view_var.get())
-        if image is not None:
-            self.image_view.show(image)
-
-    def _save_view(self) -> None:
-        label = self.view_var.get()
-        image = self.views.get(label)
+    def save_view(self) -> None:
+        image = self.views_by_slot.get(self.selected_slot, {}).get(self.view_label)
         if image is None:
             return
         folder = Path("snapshots")
         folder.mkdir(exist_ok=True)
-        safe = "".join(c if c.isalnum() else "_" for c in label)
-        path = folder / f"{time.strftime('%Y%m%d_%H%M%S')}_{safe}.png"
+        safe = "".join(c if c.isalnum() else "_" for c in self.view_label)
+        path = folder / f"{time.strftime('%Y%m%d_%H%M%S')}_{self.selected_slot}_{safe}.png"
         ok, data = cv2.imencode(".png", image)
         if ok:
-            data.tofile(str(path))                  # works on Windows paths with any characters
+            data.tofile(str(path))                       # works on Windows paths with any characters
             self.status.set(f"Saved {path}")
 
-    # ---------- info panel ----------
+    # ============================ timing, metrics, badges ============================
 
-    def _update_info(self, results: dict, state: State | None = None, fps: float | None = None,
-                     total: float | None = None) -> None:
-        for row in self.timing.get_children():
-            self.timing.delete(row)
+    def _update_badges(self) -> None:
+        bundle = self._last_bundle
+        result = bundle.slots.get(self.selected_slot) if bundle else None
+        if result is None or result.state is None:
+            return
+        self.state_label.config(text=result.state.value, fg=state_color(result.state))
+        color = T.GOOD if result.total_ms <= BUDGET_MS else T.WARN
+        self.perf_label.config(text=f"{result.fps:.0f} fps   {result.total_ms:.0f} ms", fg=color)
+
+    def _update_info(self, bundle: Bundle, live: bool) -> None:
+        self._update_badges()
+        now = time.perf_counter()
+        if live and now - self._last_info < 0.25:        # the tables do not need 30 updates a second
+            return
+        self._last_info = now
+        tree = self.timing_tree
+        tree.delete(*tree.get_children())
+        results = [bundle.slots.get(s.name) for s in self.slots]
         for role in ROLES:
-            if role in results:
-                stub = " [STUB]" if self.pipeline.stages[role].is_stub else ""
-                self.timing.insert("", "end", values=(role + stub, f"{results[role].timing_ms:.1f}"))
-        if total is None:
-            total = sum(result.timing_ms for result in results.values())
-        self.budget_label.config(text=f"{total:.1f} ms of {BUDGET_MS:.1f} ms (15 FPS budget)",
-                                 foreground="red" if total > BUDGET_MS else "green")
-        if fps is not None:
-            self.fps_var.set(f"{fps:.1f} FPS (median of the last 30 frames)")
-        if state is not None:
-            self.state_var.set(state.value)
-        lines = [f"{role}.{key} = {value:.3f}"
-                 for role in ROLES if role in results
-                 for key, value in results[role].metrics.items()]
-        self._set_text("\n".join(lines))
+            cells = [f"{r.results[role].timing_ms:.1f}" if r and role in r.results else "-" for r in results]
+            if any(c != "-" for c in cells):
+                stub = " (stub)" if self.slots[0].pipeline.stages[role].is_stub else ""
+                tree.insert("", "end", values=[role + stub, *cells], tags=("default",))
+        tree.insert("", "end", values=["total ms", *[f"{r.total_ms:.1f}" if r else "-" for r in results]], tags=("total",))
+        if live:
+            tree.insert("", "end", values=["fps", *[f"{r.fps:.1f}" if r else "-" for r in results]], tags=("total",))
+            tree.insert("", "end", values=["state", *[r.state.value if r and r.state else "-" for r in results]],
+                        tags=("total",))
+        tree.insert("", "end", values=["words found", *[s.words or "-" for s in self.slots]], tags=("total",))
+        selected = bundle.slots.get(self.selected_slot)
+        if selected is not None:
+            over = selected.total_ms > BUDGET_MS
+            self.budget_label.config(text=f"Pipeline {self.selected_slot}: {selected.total_ms:.1f} ms of "
+                                          f"{BUDGET_MS:.1f} ms (15 FPS budget)", fg=T.WARN if over else T.GOOD)
+        lines = []
+        for slot, result in zip(self.slots, results):
+            if result is None:
+                continue
+            lines.append(f"[{slot.name}]")
+            lines += [f"  {role}.{key} = {value:.3f}" for role in ROLES if role in result.results
+                      for key, value in result.results[role].metrics.items()]
+            if not any(result.results[r].metrics for r in result.results):
+                lines.append("  (no metrics: tick Debug images, or pause and inspect)")
+            lines.append("")
+        if not any(r and r.error for r in results):
+            self._set_metrics("\n".join(lines))
 
-    def _set_text(self, text: str) -> None:
-        self.metrics_text.config(state="normal")
-        self.metrics_text.delete("1.0", "end")
-        self.metrics_text.insert("1.0", text)
-        self.metrics_text.config(state="disabled")
+    def _set_metrics(self, text: str) -> None:
+        self.metrics.config(state="normal")
+        self.metrics.delete("1.0", "end")
+        self.metrics.insert("1.0", text)
+        self.metrics.config(state="disabled")
 
-    def _report_error(self, error: Exception) -> None:
-        self.status.set(f"ERROR: {type(error).__name__}: {error}")
-        self._set_text(traceback.format_exc())      # shows which file and line failed
-
-    # ---------- play, step, browse ----------
-
-    def _toggle_play(self) -> None:
-        if self.playing:
-            self._stop_play()
-        elif self.source is None:
-            messagebox.showinfo("Play", "Open a source first.")
-        else:
-            self.playing = True
-            self.play_btn.config(text="Pause")
-            self._tick()
-
-    def _stop_play(self) -> None:
-        self.playing = False
-        self.play_btn.config(text="Play")
-        self._close_writer()
-
-    def _tick(self) -> None:
-        if not self.playing:
-            return
-        frame = self.source.read()
-        if frame is None:
-            self._stop_play()
-            self.status.set("Camera stopped giving frames." if self.source.info().kind == "camera"
-                            else "End of source.")
-            return
-        self._record(frame)
-        self._process_live(frame)
-        self.root.after(1, self._tick)
-
-    def _step(self) -> None:
-        if self.source is None:
-            return
-        self._stop_play()
-        frame = self.source.read()
-        if frame is None:
-            self.status.set("End of source.")
-            return
-        self._process_live(frame)
-
-    def _process_live(self, frame: Frame) -> None:
-        """The full pipeline with the FSM: the same call the Demo app makes."""
-        self.frame = frame
-        ctx = StageContext(debug=self.debug_var.get())
-        try:
-            report = self.pipeline.process_frame(frame, ctx)
-        except Exception as error:
-            self._stop_play()
-            self._report_error(error)
-            return
-        views = self._collect_views(frame, report.results, debug=ctx.debug, accumulate=True)
-        self._show_views(views, "AR output")
-        self._update_info(report.results, report.state, report.fps, report.total_ms)
-        self.status.set(f"Frame {frame.frame_id}")
-
-    def _browse(self, delta: int) -> None:
-        if self.source is None or self.source.info().kind == "camera":
-            return
-        self._stop_play()
-        target = (self.frame.frame_id if self.frame else -1) + delta
-        length = self.source.info().length
-        if target < 0 or (length and target >= length):
-            return
-        self.source.seek(target)
-        self._load_frame(self.source.read())
-
-    def _load_frame(self, frame: Frame | None) -> None:
-        if frame is None:
-            self.status.set("Could not read a frame from this source.")
-            return
-        self.frame = frame
-        self._schedule_refresh()
-
-    def _reset(self) -> None:
-        self._stop_play()
-        self.pipeline.reset()
-        self.state_var.set(State.SEARCH.value)
-        if self.source is not None:
-            self.source.reset()
-            self._load_frame(self.source.read())
-
-    def _force_state(self, event=None) -> None:
-        self.pipeline.force_state(State(self.force_var.get()))
-        self.state_var.set(self.force_var.get())
-
-    # ---------- recording raw input ----------
-
-    def _record(self, frame: Frame) -> None:
-        if not self.record_var.get():
-            self._close_writer()
-            return
-        if self.writer is None:
-            folder = Path("recordings")
-            folder.mkdir(exist_ok=True)
-            height, width = frame.image.shape[:2]
-            path = folder / f"{time.strftime('%Y%m%d_%H%M%S')}.mp4"
-            self.writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 30, (width, height))
-            self.status.set(f"Recording the raw input to {path}")
-        self.writer.write(frame.image)
-
-    def _close_writer(self) -> None:
-        if self.writer is not None:
-            self.writer.release()
-            self.writer = None
+    # ================================== close ==================================
 
     def _on_close(self) -> None:
-        self._stop_play()
-        if self.source is not None:
-            self.source.release()
+        self.engine.shutdown()
+        self.engine.join(timeout=2.0)
         self.root.destroy()
 
 
