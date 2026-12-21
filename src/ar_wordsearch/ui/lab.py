@@ -1,4 +1,6 @@
 """AR Word Search LAB: the Tkinter window. It knows nothing about any algorithm."""
+import queue
+import threading
 import time
 import tkinter as tk
 import traceback
@@ -11,6 +13,7 @@ import numpy as np
 from ar_wordsearch.controller import Pipeline, build_stages
 from ar_wordsearch.core import StageContext, get, names
 from ar_wordsearch.input_source import open_source
+from ar_wordsearch.input_source.camera import list_cameras
 from ar_wordsearch.models import Frame, PuzzleDefinition, RenderInput, SolverInput, State, TrackInput
 from ar_wordsearch.puzzle_loader.loader import load_words, parse_words
 from .widgets import ImageView, ParamPanel
@@ -37,7 +40,10 @@ class Lab:
         self.selected = ROLES[0]
         self._refresh_job = None
 
+        self._cameras: list[int] = []
+        self._scan_results: queue.Queue = queue.Queue()
         self._build_ui()
+        self._scan_cameras()
         self._update_stage_list()
         self._select_role(self.selected)
 
@@ -61,17 +67,22 @@ class Lab:
     def _build_left(self, left) -> None:
         source = ttk.LabelFrame(left, text="Source", padding=6)
         source.pack(fill="x")
-        self.source_var = tk.StringVar(value="0")
-        ttk.Entry(source, textvariable=self.source_var).grid(row=0, column=0, columnspan=3, sticky="ew")
-        ttk.Button(source, text="Folder...", command=self._pick_folder).grid(row=1, column=0, sticky="ew", pady=3)
-        ttk.Button(source, text="File...", command=self._pick_file).grid(row=1, column=1, sticky="ew")
-        ttk.Button(source, text="Open", command=self._open_source).grid(row=1, column=2, sticky="ew")
-        ttk.Label(source, text="Max width (0 = original)").grid(row=2, column=0, columnspan=2, sticky="w")
+        self.source_var = tk.StringVar(value="")            # what open_source() receives: "0", a path...
+        ttk.Label(source, text="Camera").grid(row=0, column=0, sticky="w")
+        self.camera_var = tk.StringVar(value="Scanning...")
+        self.camera_box = ttk.Combobox(source, textvariable=self.camera_var, state="readonly")
+        self.camera_box.grid(row=1, column=0, columnspan=2, sticky="ew")
+        self.camera_box.bind("<<ComboboxSelected>>", lambda e: self._open_camera())
+        ttk.Button(source, text="Refresh", command=self._scan_cameras).grid(row=1, column=2, sticky="ew", padx=(4, 0))
+        ttk.Button(source, text="Open camera", command=self._open_camera).grid(
+            row=2, column=0, columnspan=3, sticky="ew", pady=3)
+        ttk.Separator(source).grid(row=3, column=0, columnspan=3, sticky="ew", pady=3)
+        ttk.Button(source, text="Video / image...", command=self._pick_file).grid(row=4, column=0, columnspan=2, sticky="ew")
+        ttk.Button(source, text="Folder...", command=self._pick_folder).grid(row=4, column=2, sticky="ew", padx=(4, 0))
+        ttk.Label(source, text="Max width (0 = original)").grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
         self.max_width_var = tk.IntVar(value=1280)
         ttk.Spinbox(source, from_=0, to=4000, increment=160, textvariable=self.max_width_var,
-                    width=6).grid(row=2, column=2)
-        ttk.Label(source, text="Camera: type 0, 1... Otherwise browse.",
-                  foreground="gray").grid(row=3, column=0, columnspan=3, sticky="w")
+                    width=6).grid(row=5, column=2, pady=(4, 0))
         for column in range(3):
             source.columnconfigure(column, weight=1)
 
@@ -153,6 +164,37 @@ class Lab:
 
     # ---------- source and words ----------
 
+    def _scan_cameras(self) -> None:
+        """Probe camera indexes in a background thread (it can take seconds), then fill the list."""
+        self._stop_play()
+        if self.source is not None:                 # an open camera cannot be probed, so let it go first
+            self.source.release()
+            self.source = None
+        self.camera_var.set("Scanning...")
+        self.camera_box.config(values=[])
+        threading.Thread(target=lambda: self._scan_results.put(list_cameras()), daemon=True).start()
+        self.root.after(200, self._poll_scan)
+
+    def _poll_scan(self) -> None:
+        try:
+            self._cameras = self._scan_results.get_nowait()
+        except queue.Empty:
+            self.root.after(200, self._poll_scan)
+            return
+        names = [f"Camera {index}" for index in self._cameras]
+        self.camera_box.config(values=names)
+        self.camera_var.set(names[0] if names else "No camera found")
+        if not names:
+            self.status.set("No camera found. Check that no other program uses it, then press Refresh.")
+
+    def _open_camera(self) -> None:
+        text = self.camera_var.get()
+        if not text.startswith("Camera "):
+            messagebox.showinfo("Camera", "No camera selected. Press Refresh to scan again.")
+            return
+        self.source_var.set(text.split()[1])
+        self._open_source(autoplay=True)
+
     def _pick_folder(self) -> None:
         path = filedialog.askdirectory()
         if path:
@@ -167,7 +209,7 @@ class Lab:
             self.source_var.set(path)
             self._open_source()
 
-    def _open_source(self) -> None:
+    def _open_source(self, autoplay: bool = False) -> None:
         self._stop_play()
         try:
             width = int(self.max_width_var.get())
@@ -182,6 +224,7 @@ class Lab:
             messagebox.showerror("Cannot open source", str(error))
             return
         self.pipeline.reset()
+        self.view_var.set("")                       # show the live output of the new source
         info = self.source.info()
         # Image folders are independent photos, so the motion check makes no sense for them.
         config = self.pipeline.stages["preprocess"].config
@@ -192,6 +235,8 @@ class Lab:
         length = f", {info.length} frames" if info.length else ""
         self.status.set(f"{info.kind}: {info.name}  {info.width}x{info.height}{length}")
         self._load_frame(self.source.read())
+        if autoplay or info.kind == "camera":        # a camera is only useful live
+            self._toggle_play()
 
     def _load_words_file(self) -> None:
         path = filedialog.askopenfilename(filetypes=[("Text", "*.txt"), ("All files", "*.*")])
@@ -315,7 +360,7 @@ class Lab:
         if role == "tracker":
             return results
         homography = track.homography if track.ok else grid.homography
-        run("render", RenderInput(frame, pre.gray, homography, grid, solution, "INSPECT", 0.0))
+        run("render", RenderInput(frame, homography, grid, solution, "INSPECT", 0.0))
         return results
 
     # ---------- views ----------
@@ -429,7 +474,8 @@ class Lab:
         frame = self.source.read()
         if frame is None:
             self._stop_play()
-            self.status.set("End of source.")
+            self.status.set("Camera stopped giving frames." if self.source.info().kind == "camera"
+                            else "End of source.")
             return
         self._record(frame)
         self._process_live(frame)

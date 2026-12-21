@@ -73,7 +73,7 @@ class Pipeline:
                     State.TRACK: self._track, State.LOST: self._lost}
         handlers[self.state](pre, ctx, results)
 
-        self._run("render", RenderInput(frame, pre.gray, self._homography, self._grid, self._solution,
+        self._run("render", RenderInput(frame, self._homography, self._grid, self._solution,
                                 self.state.value, self.fps), ctx, results)
         total = (time.perf_counter() - start) * 1000
         self._durations.append(total)
