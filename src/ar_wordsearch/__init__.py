@@ -1,2 +1,3 @@
 def main() -> None:
-    print("Hello from ar-wordsearch!")
+    from .app import run
+    run()

@@ -12,8 +12,9 @@ import numpy as np
 
 from ar_wordsearch.controller import Pipeline, build_stages
 from ar_wordsearch.core import StageContext, get, names
+from ar_wordsearch.evaluation import ConfusionMatrix, load_truth
 from ar_wordsearch.input_source import open_source
-from ar_wordsearch.input_source.camera import list_cameras
+from ar_wordsearch.input_source.camera import BACKENDS, DEFAULT_BACKEND, FORMATS, list_cameras
 from ar_wordsearch.models import Frame, PuzzleDefinition, RenderInput, SolverInput, State, TrackInput
 from ar_wordsearch.puzzle_loader.loader import load_words, parse_words
 from .widgets import ImageView, ParamPanel
@@ -38,6 +39,9 @@ class Lab:
         self.playing = False
         self.writer = None
         self.selected = ROLES[0]
+        self.truth = None                         # ground-truth letters, for the confusion matrix
+        self.confusion = ConfusionMatrix()
+        self._single: ConfusionMatrix | None = None   # the matrix of the last inspected frame
         self._refresh_job = None
 
         self._cameras: list[int] = []
@@ -74,15 +78,27 @@ class Lab:
         self.camera_box.grid(row=1, column=0, columnspan=2, sticky="ew")
         self.camera_box.bind("<<ComboboxSelected>>", lambda e: self._open_camera())
         ttk.Button(source, text="Refresh", command=self._scan_cameras).grid(row=1, column=2, sticky="ew", padx=(4, 0))
+        options = ttk.Frame(source)
+        options.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(3, 0))
+        ttk.Label(options, text="Backend").grid(row=0, column=0, sticky="w")
+        ttk.Label(options, text="Format").grid(row=0, column=1, sticky="w", padx=(6, 0))
+        self.backend_var = tk.StringVar(value=DEFAULT_BACKEND)
+        backend_box = ttk.Combobox(options, textvariable=self.backend_var, values=list(BACKENDS),
+                                   state="readonly", width=16)
+        backend_box.grid(row=1, column=0, sticky="ew")
+        backend_box.bind("<<ComboboxSelected>>", lambda e: self._scan_cameras())
+        self.format_var = tk.StringVar(value=FORMATS[0])
+        ttk.Combobox(options, textvariable=self.format_var, values=FORMATS, state="readonly",
+                     width=9).grid(row=1, column=1, sticky="ew", padx=(6, 0))
         ttk.Button(source, text="Open camera", command=self._open_camera).grid(
-            row=2, column=0, columnspan=3, sticky="ew", pady=3)
-        ttk.Separator(source).grid(row=3, column=0, columnspan=3, sticky="ew", pady=3)
-        ttk.Button(source, text="Video / image...", command=self._pick_file).grid(row=4, column=0, columnspan=2, sticky="ew")
-        ttk.Button(source, text="Folder...", command=self._pick_folder).grid(row=4, column=2, sticky="ew", padx=(4, 0))
-        ttk.Label(source, text="Max width (0 = original)").grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            row=3, column=0, columnspan=3, sticky="ew", pady=3)
+        ttk.Separator(source).grid(row=4, column=0, columnspan=3, sticky="ew", pady=3)
+        ttk.Button(source, text="Video / image...", command=self._pick_file).grid(row=5, column=0, columnspan=2, sticky="ew")
+        ttk.Button(source, text="Folder...", command=self._pick_folder).grid(row=5, column=2, sticky="ew", padx=(4, 0))
+        ttk.Label(source, text="Max width (0 = original)").grid(row=6, column=0, columnspan=2, sticky="w", pady=(4, 0))
         self.max_width_var = tk.IntVar(value=1280)
         ttk.Spinbox(source, from_=0, to=4000, increment=160, textvariable=self.max_width_var,
-                    width=6).grid(row=5, column=2, pady=(4, 0))
+                    width=6).grid(row=6, column=2, pady=(4, 0))
         for column in range(3):
             source.columnconfigure(column, weight=1)
 
@@ -96,6 +112,13 @@ class Lab:
         ttk.Button(buttons, text="Apply", command=self._apply_words).pack(side="left", padx=4)
         self.words_info = tk.StringVar(value="No words loaded")
         ttk.Label(words, textvariable=self.words_info).pack(anchor="w")
+        truth = ttk.Frame(words)
+        truth.pack(fill="x", pady=(4, 0))
+        ttk.Button(truth, text="Ground truth...", command=self._load_truth).pack(side="left")
+        ttk.Button(truth, text="Save confusion", command=self._save_confusion).pack(side="left", padx=4)
+        ttk.Button(truth, text="Clear", command=self._clear_confusion).pack(side="left")
+        self.truth_info = tk.StringVar(value="No ground truth (grid.txt)")
+        ttk.Label(words, textvariable=self.truth_info).pack(anchor="w")
 
         stages = ttk.LabelFrame(left, text="Stages (click one to tune it)", padding=6)
         stages.pack(fill="x")
@@ -120,8 +143,8 @@ class Lab:
         for text, command in [("Step", self._step), ("< Prev", lambda: self._browse(-1)),
                               ("Next >", lambda: self._browse(1)), ("Reset", self._reset)]:
             ttk.Button(bar, text=text, command=command).pack(side="left", padx=2)
-        self.debug_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(bar, text="Debug images (turn off for real FPS)",
+        self.debug_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(bar, text="Debug images (slower)",
                         variable=self.debug_var).pack(side="left", padx=10)
         self.record_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(bar, text="Record input", variable=self.record_var).pack(side="left")
@@ -172,7 +195,8 @@ class Lab:
             self.source = None
         self.camera_var.set("Scanning...")
         self.camera_box.config(values=[])
-        threading.Thread(target=lambda: self._scan_results.put(list_cameras()), daemon=True).start()
+        backend = self.backend_var.get()
+        threading.Thread(target=lambda: self._scan_results.put(list_cameras(backend=backend)), daemon=True).start()
         self.root.after(200, self._poll_scan)
 
     def _poll_scan(self) -> None:
@@ -192,7 +216,7 @@ class Lab:
         if not text.startswith("Camera "):
             messagebox.showinfo("Camera", "No camera selected. Press Refresh to scan again.")
             return
-        self.source_var.set(text.split()[1])
+        self.source_var.set(f"{text.split()[1]}:{self.backend_var.get()}:{self.format_var.get()}")
         self._open_source(autoplay=True)
 
     def _pick_folder(self) -> None:
@@ -237,6 +261,34 @@ class Lab:
         self._load_frame(self.source.read())
         if autoplay or info.kind == "camera":        # a camera is only useful live
             self._toggle_play()
+
+    def _load_truth(self) -> None:
+        path = filedialog.askopenfilename(title="grid.txt (true letters, one row per line)",
+                                          filetypes=[("Text", "*.txt"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            self.truth = load_truth(path)
+        except (ValueError, OSError) as error:
+            messagebox.showerror("Ground truth", str(error))
+            return
+        self.confusion.clear()
+        self.truth_info.set(f"Truth: {len(self.truth)}x{len(self.truth[0])} letters. "
+                            "View 'reader: confusion matrix' (live: accumulates)")
+        self._schedule_refresh()
+
+    def _save_confusion(self) -> None:
+        matrix = self.confusion if self.confusion.readings else self._single
+        if matrix is None:
+            messagebox.showinfo("Confusion matrix", "Nothing to save yet: load a ground truth, then Play "
+                                "until the grid is read (or inspect the reader stage on a frame).")
+            return
+        paths = matrix.save(Path("results"), time.strftime("confusion_%Y%m%d_%H%M%S"))
+        self.status.set(f"Saved {', '.join(p.name for p in paths)} in the results folder")
+
+    def _clear_confusion(self) -> None:
+        self.confusion.clear()
+        self.status.set("Confusion matrix cleared")
 
     def _load_words_file(self) -> None:
         path = filedialog.askopenfilename(filetypes=[("Text", "*.txt"), ("All files", "*.*")])
@@ -365,7 +417,7 @@ class Lab:
 
     # ---------- views ----------
 
-    def _collect_views(self, frame: Frame, results: dict, debug: bool) -> dict:
+    def _collect_views(self, frame: Frame, results: dict, debug: bool, accumulate: bool = False) -> dict:
         views = {"Input frame": frame.image}
         for role in ROLES:
             if role not in results:
@@ -379,6 +431,17 @@ class Lab:
                     cv2.polylines(overlay, [grid.corners.astype(np.int32).reshape(-1, 1, 2)],
                                   True, (0, 255, 0), 3)
                     views["grid: corners on frame"] = overlay
+        if self.truth is not None:                      # evaluation: needs the true letters
+            if accumulate:                              # live: add each reading to the running matrix
+                if "reader" in results:
+                    self.confusion.add(results["reader"].output, self.truth, f"frame {frame.frame_id}")
+                if self.confusion.readings:
+                    views["reader: confusion matrix"] = self.confusion.render()
+            elif "reader" in results:                   # inspecting one frame: show only that frame
+                single = ConfusionMatrix()
+                if single.add(results["reader"].output, self.truth, f"frame {frame.frame_id}") is not None:
+                    views["reader: confusion matrix"] = single.render()
+                    self._single = single
         if "render" in results:
             views["AR output"] = results["render"].output.image
         return views
@@ -501,7 +564,7 @@ class Lab:
             self._stop_play()
             self._report_error(error)
             return
-        views = self._collect_views(frame, report.results, debug=ctx.debug)
+        views = self._collect_views(frame, report.results, debug=ctx.debug, accumulate=True)
         self._show_views(views, "AR output")
         self._update_info(report.results, report.state, report.fps, report.total_ms)
         self.status.set(f"Frame {frame.frame_id}")

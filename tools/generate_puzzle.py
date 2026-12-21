@@ -4,6 +4,7 @@ Run:  uv run python tools/generate_puzzle.py --size 12 --words CAMERA PIXEL HOMO
 Output (in the --out folder):
     sheet.png     print it (or show it on a screen) in front of the camera
     words.txt     load it in the Lab with "Load file..."
+    grid.txt      the true letters, one row per line (ground truth for the confusion matrix)
     answer.txt    where every word is: WORD row col direction  (use it to check the Solver)
 Uses only OpenCV and NumPy. Without --words a default list is used.
 """
@@ -79,9 +80,10 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     cv2.imencode(".png", draw(grid, words))[1].tofile(str(out / "sheet.png"))
     (out / "words.txt").write_text("\n".join(words) + "\n", encoding="utf-8")
+    (out / "grid.txt").write_text("\n".join("".join(row) for row in grid) + "\n", encoding="utf-8")
     (out / "answer.txt").write_text(
         "\n".join(f"{w} row={r} col={c} dir={d}" for w, r, c, d in answers) + "\n", encoding="utf-8")
-    print(f"Saved sheet.png, words.txt, answer.txt in {out}")
+    print(f"Saved sheet.png, words.txt, grid.txt, answer.txt in {out}")
 
 
 if __name__ == "__main__":
