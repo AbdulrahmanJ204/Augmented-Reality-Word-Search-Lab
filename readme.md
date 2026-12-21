@@ -1,3 +1,17 @@
+**Team: read [TEAM_GUIDE.md](TEAM_GUIDE.md) first** (structure + who does what).
+
+Run the app (one command, as the course requires):
+
+```shell
+uv run python -m ar_wordsearch --source 0 --words words.txt [--mirror] [--debug]
+```
+Keys: `q` quit, `space` pause, `r` reset, `d` debug, `m` mirror, `s` snapshot.
+
+Development window with per-stage views, sliders and the confusion matrix: `uv run lab`
+
+Measure reading accuracy on photos of a sheet (needs `grid.txt` from `tools/generate_puzzle.py`):
+`uv run python tools/evaluate_reader.py --images <photos folder> --truth puzzles/demo/grid.txt`
+
 ## Environment Setup
 First, install `uv` on your machine (python environment manager - around 15 MB):
 

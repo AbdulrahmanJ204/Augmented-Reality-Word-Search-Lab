@@ -13,6 +13,8 @@ from pathlib import Path
 
 import cv2
 
+from ar_wordsearch import testbench
+
 from ar_wordsearch.controller import Pipeline, build_stages
 from ar_wordsearch.core import StageContext
 from ar_wordsearch.evaluation import ConfusionMatrix
@@ -41,6 +43,7 @@ class SlotResult:
     fps: float = 0.0
     total_ms: float = 0.0
     error: str | None = None
+    note: str = ""                            # test mode score
 
 
 @dataclass
@@ -93,6 +96,8 @@ class Engine(threading.Thread):
         self.latest_id = 0
         self.debug = False                    # set by the window
         self.record = False
+        self.test: str | None = None          # test mode: the stage tested alone
+        self._test_started: set = set()
         self.role = ROLES[0]                  # the stage being inspected while paused
         self.playing = False
         self.source = None
@@ -226,6 +231,27 @@ class Engine(threading.Thread):
         for slot in list(self.slots):
             slot.pipeline.force_state(state)
 
+    def set_test(self, role: str | None) -> None:
+        self.set_playing(False)
+        self.test = role
+        self._test_started.clear()
+        for slot in list(self.slots):
+            slot.pipeline.reset()
+        if role is None:
+            if isinstance(self.source, testbench.SampleSource):
+                self._release()
+                self.frame = self.latest = None
+                self.events.put(("source", None))
+            else:
+                self._inspect_pending = True
+            return
+        self._release()
+        self.source = testbench.SampleSource()
+        self._period = 1 / 15
+        self.events.put(("source", self.source.info()))
+        self.frame = self.source.read()
+        self._inspect_pending = True
+
     # ----- work -----
 
     def _live_step(self) -> None:
@@ -261,9 +287,16 @@ class Engine(threading.Thread):
         ctx = StageContext(debug=debug)
         out: dict[str, SlotResult] = {}
         failed = False
+        if self.test:
+            mode = "test"
         for slot in list(self.slots):
             try:
-                if mode == "live":
+                if self.test:
+                    sample = isinstance(self.source, testbench.SampleSource)
+                    results, note = testbench.run(self.test, slot.pipeline.stages, frame, sample, self._test_started)
+                    total = sum(r.timing_ms for r in results.values())
+                    out[slot.name] = SlotResult(results, None, 0.0, total, note=note)
+                elif mode == "live":
                     report = slot.pipeline.process_frame(frame, ctx)
                     out[slot.name] = SlotResult(report.results, report.state, report.fps, report.total_ms)
                 else:

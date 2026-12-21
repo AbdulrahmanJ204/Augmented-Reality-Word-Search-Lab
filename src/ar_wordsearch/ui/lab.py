@@ -23,6 +23,8 @@ from ar_wordsearch.models import PuzzleDefinition, State
 from . import theme as T
 from .engine import ROLES, Bundle, Engine, Slot
 from .source_dialog import SourceDialog
+from ar_wordsearch.testbench import TESTS
+
 from .widgets import LAYOUTS, ImageView, ParamPanel, Slider, ViewerArea, fmt
 
 ITEMS = ROLES + ["controller"]
@@ -120,6 +122,10 @@ class Lab:
         self.debug_var = tk.BooleanVar(value=False)
         options = ttk.Menubutton(right, text="Options")
         options.pack(side="right")
+        self.test_var = tk.StringVar(value="Test: off")
+        test = ttk.Combobox(right, textvariable=self.test_var, values=list(TESTS), state="readonly", width=23)
+        test.pack(side="right", padx=(0, 8))
+        test.bind("<<ComboboxSelected>>", self._on_test)
         self.menu = tk.Menu(options, tearoff=False, bd=0)
         force = tk.Menu(self.menu, tearoff=False, bd=0)
         for state in State:
@@ -139,6 +145,16 @@ class Lab:
         self.perf_label.pack(side="right", padx=(0, 14))
         self.state_label = tk.Label(right, text="SEARCH", bg=T.PANEL, fg=T.MUTED, font=("Segoe UI", 11, "bold"))
         self.state_label.pack(side="right", padx=(0, 10))
+
+    def _on_test(self, event=None) -> None:
+        for slot in self.slots:
+            slot.words = ""
+        role = TESTS[self.test_var.get()]
+        if role:
+            self.role_var.set(role)
+            self._on_role()
+        self.view_label = ""
+        self.engine.post(self.engine.set_test, role)
 
     def _color_menus(self) -> None:
         for menu in (self.menu, *self.menu.winfo_children()):
@@ -660,6 +676,8 @@ class Lab:
                 caption += f"   {result.state.value}   {result.fps:.0f} fps"
             if slot.words:
                 caption += f"   words {slot.words}"
+            if result is not None and result.note:
+                caption += f"   {result.note}"
             captions[slot.name] = caption
         self.viewer.show(images, captions)
 

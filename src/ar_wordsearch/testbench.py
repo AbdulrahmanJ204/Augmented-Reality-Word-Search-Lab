@@ -1,0 +1,158 @@
+"""Test mode: one person's stage(s) alone on a built-in sample with a known answer.
+
+No controller, no state machine, and no other person's code: every input is made here.
+"""
+import cv2
+import numpy as np
+
+from ar_wordsearch.core import StageContext
+from ar_wordsearch.input_source.base import Source
+from ar_wordsearch.models import (CellReading, Frame, GridOutput, PreprocessOutput, PuzzleDefinition,
+                                  RecognitionOutput, RenderInput, SolverInput, SolverOutput, SourceInfo,
+                                  TrackInput, WordMatch)
+
+TESTS = {"Test: off": None, "Test: Preprocess + Grid": "grid", "Test: Reader": "reader",
+         "Test: Solver": "solver", "Test: Tracker": "tracker", "Test: Render": "render"}
+
+N, CELL = 10, 48
+SIZE = N * CELL
+_PLACED = {"CAMERA": ((0, 1), (0, 1)), "PIXEL": ((2, 9), (1, 0)), "VISION": ((9, 7), (0, -1)),
+           "FILTER": ((2, 0), (1, 1)), "EDGE": ((8, 5), (-1, 1))}
+_rng = np.random.default_rng(7)
+LETTERS = [[chr(65 + int(_rng.integers(26))) for _ in range(N)] for _ in range(N)]
+EXPECTED = {}
+for _word, ((_r, _c), (_dr, _dc)) in _PLACED.items():
+    EXPECTED[_word] = [(_r + _dr * i, _c + _dc * i) for i in range(len(_word))]
+    for _letter, (_y, _x) in zip(_word, EXPECTED[_word]):
+        LETTERS[_y][_x] = _letter
+
+_FLAT = np.full((SIZE, SIZE), 255, np.uint8)
+for _r in range(N):
+    for _c in range(N):
+        (_w, _h), _ = cv2.getTextSize(LETTERS[_r][_c], cv2.FONT_HERSHEY_SIMPLEX, 1.0, 2)
+        cv2.putText(_FLAT, LETTERS[_r][_c], (_c * CELL + (CELL - _w) // 2, _r * CELL + (CELL + _h) // 2),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, 0, 2, cv2.LINE_AA)
+_SQUARE = np.float32([[0, 0], [SIZE, 0], [SIZE, SIZE], [0, SIZE]])
+
+
+def corners_at(i: int) -> np.ndarray:
+    """True grid corners in sample frame i: a tilted sheet that drifts and sways."""
+    base = np.float32([[400, 110], [870, 135], [900, 610], [375, 585]])
+    t = i / 15
+    sway = np.float32([[1, 0], [-1, 1], [-1, 0], [1, -1]]) * 12 * np.sin(t)
+    return (base + sway + np.float32([60 * np.sin(t / 2), 30 * np.sin(t / 3)])).astype(np.float32)
+
+
+def true_grid(i: int, gray: np.ndarray | None = None) -> GridOutput:
+    corners = corners_at(i)
+    H = cv2.getPerspectiveTransform(corners, _SQUARE)
+    warped = _FLAT.copy() if gray is None else cv2.warpPerspective(gray, H, (SIZE, SIZE))
+    return GridOutput(True, corners, H, warped, N, N, CELL, 1.0)
+
+
+def true_solution() -> SolverOutput:
+    return SolverOutput([WordMatch(w, "found", cells) for w, cells in EXPECTED.items()], "truth")
+
+
+class SampleSource(Source):
+    LENGTH = 150
+
+    def __init__(self):
+        self._next = 0
+
+    def info(self) -> SourceInfo:
+        return SourceInfo("video", "test sample", 1280, 720, 15.0, self.LENGTH)
+
+    def read(self) -> Frame:
+        i = self._next % self.LENGTH                     # loops for ever
+        self._next = i + 1
+        pad = 30
+        sheet = cv2.copyMakeBorder(_FLAT, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255)
+        cv2.rectangle(sheet, (pad - 3, pad - 3), (pad + SIZE + 2, pad + SIZE + 2), 0, 5)
+        H = cv2.getPerspectiveTransform(_SQUARE + pad, corners_at(i))
+        image = cv2.warpPerspective(sheet, H, (1280, 720), borderValue=90)
+        return Frame(cv2.cvtColor(image, cv2.COLOR_GRAY2BGR), i, i / 15)
+
+    def release(self) -> None:
+        pass
+
+    def reset(self) -> None:
+        self._next = 0
+
+    def seek(self, index: int) -> None:
+        self._next = index
+
+
+def _outline(image, corners, color):
+    cv2.polylines(image, [corners.astype(np.int32).reshape(-1, 1, 2)], True, color, 3)
+
+
+def run(role: str, stages: dict, frame: Frame, is_sample: bool, started: set) -> tuple[dict, str]:
+    """Run only the tested stage(s). Returns (role -> StageResult, score text)."""
+    ctx = StageContext(debug=True)
+    results: dict = {}
+    i = frame.frame_id
+    gray = cv2.cvtColor(frame.image, cv2.COLOR_BGR2GRAY)
+
+    def go(name, inp):
+        results[name] = stages[name].run(inp, ctx)
+        return results[name].output
+
+    def show(name, label, image):                       # first in the list, so it is shown by default
+        results[name].debug_images = {label: image, **results[name].debug_images}
+
+    if role == "grid":
+        grid = go("grid", go("preprocess", frame))
+        if not grid.found:
+            return results, "grid NOT found"
+        view = frame.image.copy()
+        _outline(view, grid.corners, (0, 200, 0))
+        show("grid", "found corners", view)
+        if not is_sample:
+            return results, f"grid {grid.rows}x{grid.cols}"
+        error = np.linalg.norm(grid.corners - corners_at(i), axis=1).mean()
+        return results, f"grid {grid.rows}x{grid.cols} (true {N}x{N}), corner error {error:.1f} px"
+
+    if role == "reader":
+        grid = true_grid(i, gray if is_sample else None)
+        out = go("reader", grid)
+        show("reader", "input grid", grid.warped)
+        got = out.letter_matrix()
+        right = sum(got[r][c] == LETTERS[r][c] for r in range(min(N, len(got))) for c in range(min(N, len(got[r]))))
+        return results, f"letters correct {right}/{N * N}"
+
+    if role == "solver":
+        letters = RecognitionOutput([[CellReading([(x, 1.0)]) for x in row] for row in LETTERS])
+        out = go("solver", SolverInput(letters, PuzzleDefinition("test", list(EXPECTED))))
+        view = cv2.cvtColor(_FLAT, cv2.COLOR_GRAY2BGR)
+        for match in out.matches:
+            if match.cells:
+                ends = [(c * CELL + CELL // 2, r * CELL + CELL // 2) for r, c in (match.cells[0], match.cells[-1])]
+                cv2.line(view, *ends, (80, 160, 80), 4, cv2.LINE_AA)
+        show("solver", "found words", view)
+        right = sum(EXPECTED.get(m.word) == [tuple(c) for c in m.cells] for m in out.matches)
+        return results, f"words correct {right}/{len(EXPECTED)}"
+
+    if role == "tracker":
+        binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
+        pre = PreprocessOutput(gray, binary, gray, binary, 1.0, 0.0, 100.0, True)
+        stage = stages["tracker"]
+        start = None
+        if i == 0 or id(stage) not in started:
+            stage.reset()
+            started.add(id(stage))
+            start = true_grid(i, gray if is_sample else None)
+        out = go("tracker", TrackInput(pre, start))
+        view = frame.image.copy()
+        _outline(view, corners_at(i), (0, 200, 0))
+        text = "tracking FAILED"
+        if out.ok:
+            _outline(view, out.corners, (0, 0, 220))
+            text = f"corner error {np.linalg.norm(out.corners - corners_at(i), axis=1).mean():.1f} px"
+        show("tracker", "outline (green true, red yours)", view)
+        return results, text
+
+    grid = true_grid(i)
+    extra = {"gray": gray} if "gray" in RenderInput.__dataclass_fields__ else {}
+    go("render", RenderInput(frame, grid.homography, grid, true_solution(), "TEST", 0.0, **extra))
+    return results, "check the lines by eye"
