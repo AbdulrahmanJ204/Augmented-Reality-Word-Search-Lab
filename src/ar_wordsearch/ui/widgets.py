@@ -308,7 +308,8 @@ class ViewerArea(ttk.Frame):
         self._arrange()
 
     def show(self, images: dict[str, np.ndarray | None], captions: dict[str, str]) -> None:
-        first = next((i for i in images.values() if i is not None), None)
+        images = {k: v for k, v in images.items() if isinstance(v, np.ndarray) and v.ndim in (2, 3) and v.size}
+        first = next(iter(images.values()), None)
         if first is not None:
             aspect = first.shape[1] / first.shape[0]
             if abs(aspect - self._aspect) > 0.01:

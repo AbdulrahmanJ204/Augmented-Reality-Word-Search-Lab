@@ -644,6 +644,8 @@ class Lab:
             if role not in results:
                 continue
             for name, image in results[role].debug_images.items():
+                if not (isinstance(image, np.ndarray) and image.ndim in (2, 3) and image.size):
+                    continue                              # debug_images must be images, not numbers or None
                 views[f"{role}: {name}"] = image
             if role == "grid" and bundle.debug:        # a convenience drawn by the UI, not by the stage
                 grid = results["grid"].output
