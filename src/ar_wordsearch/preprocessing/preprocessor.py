@@ -88,17 +88,10 @@ class Preprocessor(Stage[Frame, PreprocessOutput]):
             is_stable=is_stable,
         )
 
-        debug_data = {}
+        images, metrics = {}, {}
         if ctx.debug:
-            debug_data = {
-                "gray": gray,
-                "denoised": denoised,
-                "illuminated": illuminated,
-                "binary": binary,
-                "sharpness": sharpness,
-                "motion_score": motion_score,
-                "is_stable": is_stable,
-                "scale": scale,
-            }
+            images = {"gray": gray, "denoised": denoised, "illuminated": illuminated, "binary": binary}
+            metrics = {"sharpness": sharpness, "motion_score": motion_score,
+                    "is_stable": float(is_stable), "scale": scale}
 
-        return StageResult(out, debug_data)
+        return StageResult(out, images, metrics)
