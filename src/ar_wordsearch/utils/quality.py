@@ -1,10 +1,10 @@
+import cv2
 import numpy as np
 
 
 def sharpness(gray: np.ndarray) -> float:
     """How sharp the image is. Higher = sharper."""
-    # TODO: implement
-    return 100.0   # STUB: reports "sharp enough"
+    return float(cv2.Laplacian(gray, cv2.CV_32F).var())
 
 
 def motion_score(previous: np.ndarray | None, current: np.ndarray) -> float:
@@ -12,5 +12,6 @@ def motion_score(previous: np.ndarray | None, current: np.ndarray) -> float:
 
     Returns 0.0 when there is no previous image or the sizes differ.
     """
-    # TODO: implement
-    return 0.0   # STUB: reports "not moving"
+    if previous is None or previous.shape != current.shape:
+        return 0.0
+    return float(cv2.absdiff(previous, current).mean())

@@ -7,8 +7,9 @@ from ar_wordsearch.core import Stage, StageContext, StageResult, param, register
 from ar_wordsearch.models import Frame, PreprocessOutput
 from ar_wordsearch.utils.filters import DENOISE_METHODS, denoise
 from ar_wordsearch.utils.illumination import ILLUMINATION_METHODS, correct_illumination
-from ar_wordsearch.utils.pyramid import downscale, downscale_binary
 from ar_wordsearch.utils.threshold import THRESHOLD_METHODS, binarize
+from ar_wordsearch.utils.pyramid import downscale, downscale_binary
+from ar_wordsearch.utils.quality import motion_score, sharpness
 
 
 @dataclass
@@ -74,23 +75,18 @@ class Preprocessor(Stage[Frame, PreprocessOutput]):
     role = "preprocess"
     name = "default"
     Config = PreprocessConfig
-    is_stub = True
     config: PreprocessConfig
+    _prev_small_gray: np.ndarray | None = None
 
     def reset(self) -> None:
-        pass  # TODO: forget the previous frame
+        self._prev_small_gray = None
 
     def process(self, inp: Frame, ctx: StageContext) -> StageResult[PreprocessOutput]:
         cfg = self.config
 
-        # 1. Grayscale & Denoise
         gray = cv2.cvtColor(inp.image, cv2.COLOR_BGR2GRAY)
         denoised = denoise(gray, cfg.denoise, cfg.denoise_ksize, **asdict(cfg))
-
-        # 2. Correct Illumination (none / clahe / background)
         illuminated = correct_illumination(denoised, **asdict(cfg))
-
-        # 3. Binarize
         binary = binarize(
             illuminated,
             cfg.threshold,
@@ -98,18 +94,28 @@ class Preprocessor(Stage[Frame, PreprocessOutput]):
             cfg.threshold_c,
         )
 
-        # 4. Downscale (Pyramid)
         small_gray, scale = downscale(illuminated, cfg.pyramid_levels)
         small_binary = downscale_binary(
             binary,
             cfg.pyramid_levels,
             thresh=cfg.binary_downscale_thresh,
         )
-        # Placeholder metrics until pyramid and quality helpers are wired up
-        sharpness = 100.0
-        motion_score = 0.0
-        scale = 1.0
-        is_stable = True
+
+        sharp_val = sharpness(denoised)
+        motion_val = (
+            motion_score(self._prev_small_gray, small_gray) if cfg.check_motion else 0.0
+        )
+        self._prev_small_gray = small_gray
+
+        is_stable = (sharp_val >= cfg.min_sharpness) and (
+            not cfg.check_motion or motion_val <= cfg.max_motion
+        )
+
+        small_binary = downscale_binary(
+            binary,
+            cfg.pyramid_levels,
+            thresh=cfg.binary_downscale_thresh,
+        )
 
         out = PreprocessOutput(
             gray=illuminated,
@@ -117,8 +123,8 @@ class Preprocessor(Stage[Frame, PreprocessOutput]):
             small_gray=small_gray,
             small_binary=small_binary,
             scale=scale,
-            motion_score=motion_score,
-            sharpness=sharpness,
+            motion_score=motion_val,
+            sharpness=sharp_val,
             is_stable=is_stable,
         )
 
@@ -133,8 +139,8 @@ class Preprocessor(Stage[Frame, PreprocessOutput]):
                 "small_binary": small_binary,
             }
             metrics = {
-                "sharpness": sharpness,
-                "motion_score": motion_score,
+                "sharpness": sharp_val,
+                "motion_score": motion_val,
                 "is_stable": float(is_stable),
                 "scale": scale,
             }
