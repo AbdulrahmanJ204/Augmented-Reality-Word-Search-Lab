@@ -3,11 +3,11 @@ from dataclasses import dataclass, field, fields
 from typing import Any, get_type_hints
 
 
-def param(default, *, minimum=None, maximum=None, step=None, choices=None, help=""):
+def param(default, *, minimum=None, maximum=None, step=None, choices=None, help="", group=""):
     """A config field with UI hints. Use it instead of dataclasses.field in configs."""
     return field(default=default, metadata={
         "minimum": minimum, "maximum": maximum, "step": step,
-        "choices": choices, "help": help,
+        "choices": choices, "help": help, "group": group,
     })
 
 
@@ -21,6 +21,7 @@ class ParamSpec:
     step: float | None
     choices: list | None
     help: str
+    group: str = ""
 
 
 def describe(config_cls) -> list[ParamSpec]:
@@ -31,7 +32,7 @@ def describe(config_cls) -> list[ParamSpec]:
             name=f.name, type=hints[f.name], default=f.default,
             minimum=f.metadata.get("minimum"), maximum=f.metadata.get("maximum"),
             step=f.metadata.get("step"), choices=f.metadata.get("choices"),
-            help=f.metadata.get("help", ""),
+            help=f.metadata.get("help", ""), group=f.metadata.get("group", ""),
         )
         for f in fields(config_cls)
     ]

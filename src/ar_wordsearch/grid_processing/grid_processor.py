@@ -7,15 +7,15 @@ from ar_wordsearch.models import GridOutput, PreprocessOutput
 
 @dataclass
 class GridConfig:
-    min_cells: int = param(8, minimum=4, maximum=16, help="Smallest grid size accepted")
-    max_cells: int = param(16, minimum=4, maximum=32)
+    min_cells: int = param(8, group="Grid size", minimum=4, maximum=16, help="Smallest grid size accepted")
+    max_cells: int = param(16, group="Grid size", minimum=4, maximum=32)
     min_confidence: float = param(
-        0.8, minimum=0.0, maximum=1.0, step=0.05, help="Below this: no grid"
+        0.8, group="Detection", minimum=0.0, maximum=1.0, step=0.05, help="Below this: no grid"
     )
     cell_size: int = param(
-        48, minimum=16, maximum=128, step=8, help="Pixels per cell in the warped image"
+        48, group="Grid size", minimum=16, maximum=128, step=8, help="Pixels per cell in the warped image"
     )
-    subpixel: bool = param(True, help="Refine corners to sub-pixel accuracy")
+    subpixel: bool = param(True, group="Detection", help="Refine corners to sub-pixel accuracy")
 
 
 @register
