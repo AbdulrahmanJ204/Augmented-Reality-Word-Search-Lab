@@ -8,11 +8,11 @@ from ar_wordsearch.models import SolverInput, SolverOutput
 @dataclass
 class SolverConfig:
     allow_tolerant: bool = param(
-        True, help="Retry missing words allowing wrong letters"
+        True, group="Tolerant search", help="Retry missing words allowing wrong letters"
     )
-    max_substitutions: int = param(2, minimum=1, maximum=2)
+    max_substitutions: int = param(2, group="Tolerant search", minimum=1, maximum=2)
     low_confidence: float = param(
-        0.8,
+        0.8, group="Tolerant search",
         minimum=0.0,
         maximum=1.0,
         step=0.05,

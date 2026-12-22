@@ -12,18 +12,18 @@ from ar_wordsearch.utils.threshold import THRESHOLD_METHODS
 
 @dataclass
 class PreprocessConfig:
-    denoise: str = param("gaussian", choices=DENOISE_METHODS)
-    denoise_ksize: int = param(5, minimum=3, maximum=15, step=2)
-    illumination: str = param("clahe", choices=ILLUMINATION_METHODS)
-    clahe_clip: float = param(2.0, minimum=1.0, maximum=8.0, step=0.5)
-    background_ksize: int = param(41, minimum=15, maximum=101, step=2)
-    threshold: str = param("adaptive", choices=THRESHOLD_METHODS)
-    block_size: int = param(31, minimum=3, maximum=101, step=2)
-    threshold_c: int = param(10, minimum=0, maximum=30)
-    pyramid_levels: int = param(1, minimum=0, maximum=3, help="0 = no downscaling")
-    check_motion: bool = param(True, help="Turn off for image folders")
-    max_motion: float = param(4.0, minimum=0.0, maximum=50.0, step=0.5)
-    min_sharpness: float = param(50.0, minimum=0.0, maximum=1000.0, step=10.0)
+    denoise: str = param("gaussian", group="Denoise", choices=DENOISE_METHODS)
+    denoise_ksize: int = param(5, group="Denoise", minimum=3, maximum=15, step=2)
+    illumination: str = param("clahe", group="Illumination", choices=ILLUMINATION_METHODS)
+    clahe_clip: float = param(2.0, group="Illumination", minimum=1.0, maximum=8.0, step=0.5)
+    background_ksize: int = param(41, group="Illumination", minimum=15, maximum=101, step=2)
+    threshold: str = param("adaptive", group="Threshold", choices=THRESHOLD_METHODS)
+    block_size: int = param(31, group="Threshold", minimum=3, maximum=101, step=2)
+    threshold_c: int = param(10, group="Threshold", minimum=0, maximum=30)
+    pyramid_levels: int = param(1, group="Speed", minimum=0, maximum=3, help="0 = no downscaling")
+    check_motion: bool = param(True, group="Frame quality", help="Turn off for image folders")
+    max_motion: float = param(4.0, group="Frame quality", minimum=0.0, maximum=50.0, step=0.5)
+    min_sharpness: float = param(50.0, group="Frame quality", minimum=0.0, maximum=1000.0, step=10.0)
 
 
 @register

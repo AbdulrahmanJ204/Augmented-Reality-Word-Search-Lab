@@ -145,8 +145,18 @@ class ParamPanel(ScrollFrame):
         if config is None:
             ttk.Label(self.body, text="No parameters", style="Panel.Faint.TLabel").pack(padx=14, pady=14)
             return
-        for spec in describe(type(config)):
-            self._add_row(config, spec)
+        specs = describe(type(config))
+        groups = list(dict.fromkeys(spec.group for spec in specs))     # groups in order of first use
+        for group in groups:
+            if group:
+                band = tk.Frame(self.body, bg=T.RAISED)
+                band.pack(fill="x", padx=14, pady=(18, 0))
+                tk.Frame(band, bg=T.LILAC, width=6).pack(side="left", fill="y")
+                tk.Label(band, text=group, bg=T.RAISED, fg=T.TEXT, font=("Segoe UI", 10, "bold"),
+                         padx=10, pady=5).pack(side="left")
+            for spec in specs:
+                if spec.group == group:
+                    self._add_row(config, spec)
 
     def _add_row(self, config, spec) -> None:
         row = ttk.Frame(self.body, style="Panel.TFrame")

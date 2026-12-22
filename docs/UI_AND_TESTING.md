@@ -31,6 +31,16 @@ To see your own debug images, return them in `StageResult(debug_images={...})` w
 
 The controller has no Test mode. Check it in the full app: show the sheet, cover it, swap it, and watch the state.
 
+## Adding or grouping parameters
+A tunable number is one line in the stage's config, and its control appears in the Lab by itself:
+
+```python
+n_features: int = param(500, minimum=100, maximum=2000, step=100, group="ORB", help="Keypoints per frame")
+```
+
+A number with `minimum` and `maximum` is a slider, `choices=[...]` is a dropdown, and a `bool` is a checkbox.
+`group="..."` puts the control under a titled section; controls with no group stay at the top.
+
 ## Tools (run from the project folder)
 | Who | Command | What it does |
 |---|---|---|
