@@ -4,6 +4,7 @@ Layout (like the Unity editor): top toolbar; camera views top left; timing, metr
 the inspector (pipelines, stages, sliders) on the right.
 All processing runs in ui/engine.py on a background thread; this file only draws and sends commands.
 """
+
 import copy
 import queue
 import time
@@ -28,12 +29,17 @@ from ar_wordsearch.testbench import TESTS
 from .widgets import LAYOUTS, ImageView, ParamPanel, Slider, ViewerArea, fmt
 
 ITEMS = ROLES + ["controller"]
-BUDGET_MS = 1000 / 15                                   # the PDF's 15 FPS
+BUDGET_MS = 1000 / 15  # the PDF's 15 FPS
 
 
 def state_color(state: State) -> str:
-    return {State.SEARCH: T.MUTED, State.LOCK: T.WARN, State.READ: T.WARN,
-            State.TRACK: T.GOOD, State.LOST: T.BAD}[state]
+    return {
+        State.SEARCH: T.MUTED,
+        State.LOCK: T.WARN,
+        State.READ: T.WARN,
+        State.TRACK: T.GOOD,
+        State.LOST: T.BAD,
+    }[state]
 
 
 class Lab:
@@ -77,9 +83,17 @@ class Lab:
         root.columnconfigure(0, weight=1)
         root.rowconfigure(1, weight=1)
         self._build_topbar()
+
         def split(parent, orient):
-            return tk.PanedWindow(parent, orient=orient, sashwidth=8, bg=T.BG, bd=0, sashrelief="flat",
-                                  opaqueresize=False)     # drag a thin line, relayout once on release (no lag)
+            return tk.PanedWindow(
+                parent,
+                orient=orient,
+                sashwidth=8,
+                bg=T.BG,
+                bd=0,
+                sashrelief="flat",
+                opaqueresize=False,
+            )  # drag a thin line, relayout once on release (no lag)
 
         main = split(root, "horizontal")
         main.grid(row=1, column=0, sticky="nsew", padx=8, pady=8)
@@ -93,8 +107,9 @@ class Lab:
         main.add(work, minsize=600, stretch="always")
         main.add(self._build_inspector(main), minsize=320, width=390, stretch="never")
         self.status = tk.StringVar(value="Pick a source to begin.")
-        ttk.Label(root, textvariable=self.status, style="Bar.Muted.TLabel", padding=(14, 6)).grid(
-            row=2, column=0, sticky="ew")
+        ttk.Label(
+            root, textvariable=self.status, style="Bar.Muted.TLabel", padding=(14, 6)
+        ).grid(row=2, column=0, sticky="ew")
 
     def _build_topbar(self) -> None:
         bar = ttk.Frame(self.root, style="Bar.TFrame", padding=(12, 8))
@@ -107,43 +122,77 @@ class Lab:
         self.source_text = tk.StringVar(value="No source")
         self.words_text = tk.StringVar(value="No words")
         for text in (self.source_text, self.words_text):
-            ttk.Button(left, textvariable=text, style="Chip.TButton",
-                       command=self.show_source_dialog).pack(side="left", padx=(0, 6))
-        self.play_btn = ttk.Button(middle, text="Play", style="Accent.TButton", width=7, command=self.toggle_play)
+            ttk.Button(
+                left,
+                textvariable=text,
+                style="Chip.TButton",
+                command=self.show_source_dialog,
+            ).pack(side="left", padx=(0, 6))
+        self.play_btn = ttk.Button(
+            middle,
+            text="Play",
+            style="Accent.TButton",
+            width=7,
+            command=self.toggle_play,
+        )
         self.play_btn.pack(side="left", padx=(0, 4))
-        for text, command in (("Step", lambda: self.engine.post(self.engine.step)),
-                              ("Prev", lambda: self.engine.post(self.engine.browse, -1)),
-                              ("Next", lambda: self.engine.post(self.engine.browse, 1)),
-                              ("Reset", self.reset)):
-            ttk.Button(middle, text=text, style="Ghost.TButton", width=5, command=command).pack(side="left")
+        for text, command in (
+            ("Step", lambda: self.engine.post(self.engine.step)),
+            ("Prev", lambda: self.engine.post(self.engine.browse, -1)),
+            ("Next", lambda: self.engine.post(self.engine.browse, 1)),
+            ("Reset", self.reset),
+        ):
+            ttk.Button(
+                middle, text=text, style="Ghost.TButton", width=5, command=command
+            ).pack(side="left")
 
         self.force_var = tk.StringVar(value=State.SEARCH.value)
         self.record_var = tk.BooleanVar(value=False)
-        self.debug_var = tk.BooleanVar(value=False)
+        self.debug_var = tk.BooleanVar(value=True)
         options = ttk.Menubutton(right, text="Options")
         options.pack(side="right")
         self.test_var = tk.StringVar(value="Test: off")
-        test = ttk.Combobox(right, textvariable=self.test_var, values=list(TESTS), state="readonly", width=23)
+        test = ttk.Combobox(
+            right,
+            textvariable=self.test_var,
+            values=list(TESTS),
+            state="readonly",
+            width=23,
+        )
         test.pack(side="right", padx=(0, 8))
         test.bind("<<ComboboxSelected>>", self._on_test)
         self.menu = tk.Menu(options, tearoff=False, bd=0)
         force = tk.Menu(self.menu, tearoff=False, bd=0)
         for state in State:
-            force.add_radiobutton(label=state.value, value=state.value, variable=self.force_var,
-                                  command=lambda s=state: self.engine.post(self.engine.force, s))
-        self.menu.add_checkbutton(label="Debug images", variable=self.debug_var,
-                                  command=lambda: setattr(self.engine, "debug", self.debug_var.get()))
-        self.menu.add_checkbutton(label="Record", variable=self.record_var,
-                                  command=lambda: setattr(self.engine, "record", self.record_var.get()))
+            force.add_radiobutton(
+                label=state.value,
+                value=state.value,
+                variable=self.force_var,
+                command=lambda s=state: self.engine.post(self.engine.force, s),
+            )
+        self.menu.add_checkbutton(
+            label="Debug images",
+            variable=self.debug_var,
+            command=lambda: setattr(self.engine, "debug", self.debug_var.get()),
+        )
+        self.menu.add_checkbutton(
+            label="Record",
+            variable=self.record_var,
+            command=lambda: setattr(self.engine, "record", self.record_var.get()),
+        )
         self.menu.add_cascade(label="Force state", menu=force)
         self.menu.add_separator()
         self.menu.add_command(label="Light mode", command=self.toggle_theme)
         self.theme_item = self.menu.index("end")
         options.configure(menu=self.menu)
         self._color_menus()
-        self.perf_label = tk.Label(right, text="", bg=T.PANEL, fg=T.MUTED, font=("Segoe UI", 10))
+        self.perf_label = tk.Label(
+            right, text="", bg=T.PANEL, fg=T.MUTED, font=("Segoe UI", 10)
+        )
         self.perf_label.pack(side="right", padx=(0, 14))
-        self.state_label = tk.Label(right, text="SEARCH", bg=T.PANEL, fg=T.MUTED, font=("Segoe UI", 11, "bold"))
+        self.state_label = tk.Label(
+            right, text="SEARCH", bg=T.PANEL, fg=T.MUTED, font=("Segoe UI", 11, "bold")
+        )
         self.state_label.pack(side="right", padx=(0, 10))
 
     def _on_test(self, event=None) -> None:
@@ -158,18 +207,35 @@ class Lab:
 
     def _color_menus(self) -> None:
         for menu in (self.menu, *self.menu.winfo_children()):
-            menu.configure(bg=T.RAISED, fg=T.TEXT, activebackground=T.ACCENT_DIM, activeforeground=T.TEXT,
-                           selectcolor=T.TEXT)
+            menu.configure(
+                bg=T.RAISED,
+                fg=T.TEXT,
+                activebackground=T.ACCENT_DIM,
+                activeforeground=T.TEXT,
+                selectcolor=T.TEXT,
+            )
 
     def _card(self, parent, title: str, marker: str) -> tk.Frame:
         """A bordered box with a header strip; the colored tab tells the areas apart."""
-        box = tk.Frame(parent, bg=T.PANEL, highlightthickness=1, highlightbackground=T.BORDER,
-                       highlightcolor=T.BORDER)
+        box = tk.Frame(
+            parent,
+            bg=T.PANEL,
+            highlightthickness=1,
+            highlightbackground=T.BORDER,
+            highlightcolor=T.BORDER,
+        )
         head = tk.Frame(box, bg=T.RAISED)
         head.pack(fill="x")
         tk.Frame(head, bg=getattr(T, marker), width=6).pack(side="left", fill="y")
-        tk.Label(head, text=title, bg=T.RAISED, fg=T.TEXT, font=("Segoe UI", 10, "bold"),
-                 padx=10, pady=4).pack(side="left")
+        tk.Label(
+            head,
+            text=title,
+            bg=T.RAISED,
+            fg=T.TEXT,
+            font=("Segoe UI", 10, "bold"),
+            padx=10,
+            pady=4,
+        ).pack(side="left")
         return box
 
     def _build_inspector(self, parent) -> ttk.Frame:
@@ -183,32 +249,50 @@ class Lab:
         settings.pack(fill="both", expand=True)
         head = ttk.Frame(pipes, style="Panel.TFrame", padding=(10, 6, 10, 0))
         head.pack(fill="x")
-        ttk.Button(head, text="Remove", style="Ghost.TButton", command=self.remove_slot).pack(side="right")
-        ttk.Button(head, text="Duplicate", style="Ghost.TButton", command=self.duplicate_slot).pack(side="right")
+        ttk.Button(
+            head, text="Remove", style="Ghost.TButton", command=self.remove_slot
+        ).pack(side="right")
+        ttk.Button(
+            head, text="Duplicate", style="Ghost.TButton", command=self.duplicate_slot
+        ).pack(side="right")
         self.chips = ttk.Frame(pipes, style="Panel.TFrame", padding=(14, 4, 12, 0))
         self.chips.pack(fill="x")
         self.slot_var = tk.StringVar(value="A")
         self.summary_var = tk.StringVar()
-        ttk.Label(pipes, textvariable=self.summary_var, style="Panel.Muted.TLabel", padding=(14, 8, 14, 10),
-                  wraplength=340, font=("Segoe UI", 9)).pack(fill="x")
+        ttk.Label(
+            pipes,
+            textvariable=self.summary_var,
+            style="Panel.Muted.TLabel",
+            padding=(14, 8, 14, 10),
+            wraplength=340,
+            font=("Segoe UI", 9),
+        ).pack(fill="x")
         nav = ttk.Frame(stages, style="Panel.TFrame", padding=(8, 8))
         nav.pack(fill="x")
         nav.columnconfigure((0, 1), weight=1, uniform="nav")
         self.role_var = tk.StringVar(value=ROLES[0])
         self.nav_buttons = {}
         for index, role in enumerate(ITEMS):
-            button = ttk.Radiobutton(nav, text=role, value=role, variable=self.role_var,
-                                     style="Nav.TRadiobutton", command=self._on_role)
+            button = ttk.Radiobutton(
+                nav,
+                text=role,
+                value=role,
+                variable=self.role_var,
+                style="Nav.TRadiobutton",
+                command=self._on_role,
+            )
             button.grid(row=index // 2, column=index % 2, sticky="ew", padx=2, pady=1)
             self.nav_buttons[role] = button
         main = ttk.Frame(settings, style="Panel.TFrame")
-        main.pack( fill="both", expand=True)
+        main.pack(fill="both", expand=True)
         top = ttk.Frame(main, style="Panel.TFrame", padding=(14, 12, 14, 2))
         top.pack(fill="x")
         self.role_title = ttk.Label(top, text="", style="Title.TLabel")
         self.role_title.pack(side="left")
         self.impl_var = tk.StringVar()
-        self.impl_box = ttk.Combobox(top, textvariable=self.impl_var, state="readonly", width=14)
+        self.impl_box = ttk.Combobox(
+            top, textvariable=self.impl_var, state="readonly", width=14
+        )
         self.impl_box.pack(side="right")
         self.impl_box.bind("<<ComboboxSelected>>", self._on_impl)
         self.params = ParamPanel(main, self._on_param)
@@ -221,15 +305,30 @@ class Lab:
         bar.pack(fill="x")
         ttk.Label(bar, text="View", style="Muted.TLabel").pack(side="left")
         self.view_var = tk.StringVar()
-        self.view_box = ttk.Combobox(bar, textvariable=self.view_var, state="readonly", width=34)
+        self.view_box = ttk.Combobox(
+            bar, textvariable=self.view_var, state="readonly", width=34
+        )
         self.view_box.pack(side="left", padx=8)
         self.view_box.bind("<<ComboboxSelected>>", self._on_view)
-        ttk.Button(bar, text="Save view", style="Ghost.TButton", command=self.save_view).pack(side="left")
+        ttk.Button(
+            bar, text="Save view", style="Ghost.TButton", command=self.save_view
+        ).pack(side="left")
         self.layout_var = tk.StringVar(value=LAYOUTS[0])
-        layout = ttk.Combobox(bar, textvariable=self.layout_var, values=LAYOUTS, state="readonly", width=13)
+        layout = ttk.Combobox(
+            bar,
+            textvariable=self.layout_var,
+            values=LAYOUTS,
+            state="readonly",
+            width=13,
+        )
         layout.pack(side="right")
-        layout.bind("<<ComboboxSelected>>", lambda e: self.viewer.set_layout(self.layout_var.get()))
-        ttk.Label(bar, text="Layout", style="Muted.TLabel").pack(side="right", padx=(10, 6))
+        layout.bind(
+            "<<ComboboxSelected>>",
+            lambda e: self.viewer.set_layout(self.layout_var.get()),
+        )
+        ttk.Label(bar, text="Layout", style="Muted.TLabel").pack(
+            side="right", padx=(10, 6)
+        )
         self.hint = ttk.Label(bar, text="", style="Faint.TLabel")
         self.hint.pack(side="right")
         self.viewer = ViewerArea(center, self.select_slot)
@@ -242,27 +341,51 @@ class Lab:
         tabs.pack(fill="x")
         self.tab_var = tk.StringVar(value="Timing")
         for text in ("Timing", "Metrics", "Settings"):
-            ttk.Radiobutton(tabs, text=text, value=text, variable=self.tab_var, style="Tab.TRadiobutton",
-                            command=self._show_tab).pack(side="left", padx=2)
+            ttk.Radiobutton(
+                tabs,
+                text=text,
+                value=text,
+                variable=self.tab_var,
+                style="Tab.TRadiobutton",
+                command=self._show_tab,
+            ).pack(side="left", padx=2)
         ttk.Separator(right).pack(fill="x", pady=(8, 0))
         self.tab_frames: dict[str, ttk.Frame] = {}
 
         frame = self.tab_frames["Timing"] = ttk.Frame(right, style="Panel.TFrame")
         self.timing_tree = self._make_tree(frame)
-        self.budget_label = tk.Label(frame, text="", bg=T.PANEL, fg=T.MUTED, anchor="w", padx=14, pady=10)
+        self.budget_label = tk.Label(
+            frame, text="", bg=T.PANEL, fg=T.MUTED, anchor="w", padx=14, pady=10
+        )
         self.budget_label.pack(fill="x")
 
         frame = self.tab_frames["Metrics"] = ttk.Frame(right, style="Panel.TFrame")
-        self.metrics = tk.Text(frame, bg=T.PANEL, fg=T.TEXT, relief="flat", bd=0, font=T.MONO, wrap="word",
-                               padx=14, pady=12, highlightthickness=0, state="disabled")
+        self.metrics = tk.Text(
+            frame,
+            bg=T.PANEL,
+            fg=T.TEXT,
+            relief="flat",
+            bd=0,
+            font=T.MONO,
+            wrap="word",
+            padx=14,
+            pady=12,
+            highlightthickness=0,
+            state="disabled",
+        )
         self.metrics.pack(fill="both", expand=True)
 
         frame = self.tab_frames["Settings"] = ttk.Frame(right, style="Panel.TFrame")
         row = ttk.Frame(frame, style="Panel.TFrame", padding=(12, 8, 12, 4))
         row.pack(fill="x")
         self.all_settings = tk.BooleanVar(value=False)
-        ttk.Checkbutton(row, text="Show every setting", variable=self.all_settings, style="Panel.TCheckbutton",
-                        command=self._refresh_settings).pack(side="left")
+        ttk.Checkbutton(
+            row,
+            text="Show every setting",
+            variable=self.all_settings,
+            style="Panel.TCheckbutton",
+            command=self._refresh_settings,
+        ).pack(side="left")
         self.settings_tree = self._make_tree(frame)
         self._show_tab()
         return right
@@ -288,26 +411,49 @@ class Lab:
         T.apply(self.root)
         self._recolor(self.root, colors)
         for tree in (self.timing_tree, self.settings_tree):
-            for tag, color in (("default", T.MUTED), ("changed", T.TEXT), ("diff", T.WARN), ("total", T.TEXT)):
+            for tag, color in (
+                ("default", T.MUTED),
+                ("changed", T.TEXT),
+                ("diff", T.WARN),
+                ("total", T.TEXT),
+            ):
                 tree.tag_configure(tag, foreground=color)
-        self.menu.entryconfigure(self.theme_item, label="Light mode" if T.MODE == "dark" else "Dark mode")
+        self.menu.entryconfigure(
+            self.theme_item, label="Light mode" if T.MODE == "dark" else "Dark mode"
+        )
         self._color_menus()
         T.title_bar(self.root)
         T.title_bar(self.source_dialog)
 
     def _recolor(self, widget, colors: dict[str, str]) -> None:
         """Plain tk widgets do not follow ttk styles, so their colors are swapped one by one."""
-        for option in ("bg", "fg", "insertbackground", "highlightbackground", "highlightcolor"):
+        for option in (
+            "bg",
+            "fg",
+            "insertbackground",
+            "highlightbackground",
+            "highlightcolor",
+        ):
             try:
                 value = str(widget.cget(option))
                 if value in colors:
                     widget.configure(**{option: colors[value]})
             except tk.TclError:
                 pass
-        if isinstance(widget, ttk.Combobox):             # its dropdown list is created once by Tk
+        if isinstance(widget, ttk.Combobox):  # its dropdown list is created once by Tk
             popdown = self.root.tk.call("ttk::combobox::PopdownWindow", widget)
-            self.root.tk.call(f"{popdown}.f.l", "configure", "-background", T.RAISED, "-foreground", T.TEXT,
-                              "-selectbackground", T.ACCENT_DIM, "-selectforeground", T.TEXT)
+            self.root.tk.call(
+                f"{popdown}.f.l",
+                "configure",
+                "-background",
+                T.RAISED,
+                "-foreground",
+                T.TEXT,
+                "-selectbackground",
+                T.ACCENT_DIM,
+                "-selectforeground",
+                T.TEXT,
+            )
         if isinstance(widget, Slider):
             widget._redraw()
         if isinstance(widget, ImageView):
@@ -324,18 +470,32 @@ class Lab:
         for child in self.chips.winfo_children():
             child.destroy()
         for slot in self.slots:
-            ttk.Radiobutton(self.chips, text=slot.name, value=slot.name, variable=self.slot_var,
-                            style="Chip.TRadiobutton",
-                            command=lambda: self.select_slot(self.slot_var.get())).pack(side="left", padx=(0, 6))
+            ttk.Radiobutton(
+                self.chips,
+                text=slot.name,
+                value=slot.name,
+                variable=self.slot_var,
+                style="Chip.TRadiobutton",
+                command=lambda: self.select_slot(self.slot_var.get()),
+            ).pack(side="left", padx=(0, 6))
         self.slot_var.set(self.selected_slot)
         self.viewer.set_slots([s.name for s in self.slots], self.selected_slot)
-        self.hint.config(text="click an image to select its pipeline" if len(self.slots) > 1 else "")
+        self.hint.config(
+            text="click an image to select its pipeline" if len(self.slots) > 1 else ""
+        )
         columns = ["stage"] + [s.name for s in self.slots]
         for tree, first in ((self.timing_tree, 110), (self.settings_tree, 150)):
             tree.configure(columns=columns)
             for column in columns:
-                tree.heading(column, text="" if column == "stage" else column, anchor="w")
-                tree.column(column, width=first if column == "stage" else 70, anchor="w", stretch=column != "stage")
+                tree.heading(
+                    column, text="" if column == "stage" else column, anchor="w"
+                )
+                tree.column(
+                    column,
+                    width=first if column == "stage" else 70,
+                    anchor="w",
+                    stretch=column != "stage",
+                )
         self._refresh_settings()
 
     def select_slot(self, name: str) -> None:
@@ -352,17 +512,26 @@ class Lab:
         source = self.current_slot()
         base = source.pipeline
         stages = base.stages
-        pipeline = Pipeline(build_stages({r: s.name for r, s in stages.items()},
-                                         {r: copy.deepcopy(s.config) for r, s in stages.items()}),
-                            self.puzzle, copy.deepcopy(base.config))
-        name = next(letter for letter in "ABCDEF" if letter not in {s.name for s in self.slots})
+        pipeline = Pipeline(
+            build_stages(
+                {r: s.name for r, s in stages.items()},
+                {r: copy.deepcopy(s.config) for r, s in stages.items()},
+            ),
+            self.puzzle,
+            copy.deepcopy(base.config),
+        )
+        name = next(
+            letter for letter in "ABCDEF" if letter not in {s.name for s in self.slots}
+        )
         self.slots.append(Slot(name, pipeline))
         self.selected_slot = name
         self._rebuild_slots_ui()
         self._show_params()
         self._update_marks()
-        self.status.set(f"Pipeline {name} is a copy of {source.name} with the same settings. "
-                        "Change it, then compare.")
+        self.status.set(
+            f"Pipeline {name} is a copy of {source.name} with the same settings. "
+            "Change it, then compare."
+        )
         self.request_inspect()
 
     def remove_slot(self) -> None:
@@ -379,7 +548,7 @@ class Lab:
 
     def _on_role(self) -> None:
         self.engine.role = self.role_var.get()
-        self.view_label = ""                       # let the new stage choose its own view
+        self.view_label = ""  # let the new stage choose its own view
         self._show_params()
         self.request_inspect()
 
@@ -400,9 +569,14 @@ class Lab:
 
     def _on_impl(self, event=None) -> None:
         slot, role = self.current_slot(), self.role_var.get()
-        if role == "controller" or self.impl_var.get() == slot.pipeline.stages[role].name:
+        if (
+            role == "controller"
+            or self.impl_var.get() == slot.pipeline.stages[role].name
+        ):
             return
-        slot.pipeline.stages[role] = get(role, self.impl_var.get())()      # fresh config with its defaults
+        slot.pipeline.stages[role] = get(
+            role, self.impl_var.get()
+        )()  # fresh config with its defaults
         self._show_params()
         self._update_marks()
         self._refresh_settings()
@@ -419,7 +593,9 @@ class Lab:
             return
         if self._inspect_job is not None:
             self.root.after_cancel(self._inspect_job)
-        self._inspect_job = self.root.after(150, self._send_inspect)      # wait while a slider is dragged
+        self._inspect_job = self.root.after(
+            150, self._send_inspect
+        )  # wait while a slider is dragged
 
     def _send_inspect(self) -> None:
         self._inspect_job = None
@@ -430,7 +606,11 @@ class Lab:
 
     @staticmethod
     def _config_of(slot: Slot, role: str):
-        return slot.pipeline.config if role == "controller" else slot.pipeline.stages[role].config
+        return (
+            slot.pipeline.config
+            if role == "controller"
+            else slot.pipeline.stages[role].config
+        )
 
     def _changed(self, slot: Slot, role: str) -> int:
         config = self._config_of(slot, role)
@@ -448,14 +628,29 @@ class Lab:
             if role != "controller" and slot.pipeline.stages[role].is_stub:
                 text += "   stub"
             self.nav_buttons[role].config(text=text)
-            if role != "controller" and slot.pipeline.stages[role].name != DEFAULT_CHOICES[role]:
+            if (
+                role != "controller"
+                and slot.pipeline.stages[role].name != DEFAULT_CHOICES[role]
+            ):
                 parts.append(f"{role} uses '{slot.pipeline.stages[role].name}'")
         if not parts and not total:
             summary = f"Pipeline {slot.name}: every setting is at its default."
         else:
-            summary = f"Pipeline {slot.name}: " + ", ".join(parts + ([f"{total} setting{'s' if total != 1 else ''} "
-                                                                    "changed from default"] if total else []))
-        self.summary_var.set(summary + "  Changed ones are highlighted; see the Settings tab to compare pipelines.")
+            summary = f"Pipeline {slot.name}: " + ", ".join(
+                parts
+                + (
+                    [
+                        f"{total} setting{'s' if total != 1 else ''} "
+                        "changed from default"
+                    ]
+                    if total
+                    else []
+                )
+            )
+        self.summary_var.set(
+            summary
+            + "  Changed ones are highlighted; see the Settings tab to compare pipelines."
+        )
 
     def _slot_settings(self, slot: Slot) -> dict[str, tuple[str, bool]]:
         out: dict[str, tuple[str, bool]] = {}
@@ -481,7 +676,11 @@ class Lab:
             changed = any(c[1] for c in cells)
             if "." in label and not changed and not self.all_settings.get():
                 continue
-            tag = "diff" if len({c[0] for c in cells}) > 1 else "changed" if changed else "default"
+            tag = (
+                "diff"
+                if len({c[0] for c in cells}) > 1
+                else "changed" if changed else "default"
+            )
             tree.insert("", "end", values=[label, *[c[0] for c in cells]], tags=(tag,))
 
     # =============================== source ===============================
@@ -504,12 +703,17 @@ class Lab:
         for slot in self.slots:
             slot.pipeline.puzzle = puzzle
         self.words_text.set(f"{len(puzzle.words)} words")
-        self.source_dialog.words_info.set(f"{puzzle.puzzle_id}: {len(puzzle.words)} words")
+        self.source_dialog.words_info.set(
+            f"{puzzle.puzzle_id}: {len(puzzle.words)} words"
+        )
         self.request_inspect()
 
     def load_truth(self) -> None:
-        path = filedialog.askopenfilename(parent=self.source_dialog, title="grid.txt (true letters, one row per line)",
-                                          filetypes=[("Text", "*.txt"), ("All files", "*.*")])
+        path = filedialog.askopenfilename(
+            parent=self.source_dialog,
+            title="grid.txt (true letters, one row per line)",
+            filetypes=[("Text", "*.txt"), ("All files", "*.*")],
+        )
         if not path:
             return
         try:
@@ -518,20 +722,29 @@ class Lab:
             messagebox.showerror("Ground truth", str(error), parent=self.source_dialog)
             return
         self.clear_confusion()
-        self.source_dialog.truth_info.set(f"{len(self.truth)}x{len(self.truth[0])} letters. "
-                                          "Pick the view 'reader: confusion matrix'.")
+        self.source_dialog.truth_info.set(
+            f"{len(self.truth)}x{len(self.truth[0])} letters. "
+            "Pick the view 'reader: confusion matrix'."
+        )
         self.request_inspect()
 
     def save_confusion(self) -> None:
         slot = self.current_slot()
         matrix = slot.confusion if slot.confusion.readings else slot.single
         if matrix is None:
-            messagebox.showinfo("Confusion matrix", "Nothing to save yet: load a ground truth, then Play until "
-                                "the grid is read (or inspect the reader stage on a frame).",
-                                parent=self.source_dialog)
+            messagebox.showinfo(
+                "Confusion matrix",
+                "Nothing to save yet: load a ground truth, then Play until "
+                "the grid is read (or inspect the reader stage on a frame).",
+                parent=self.source_dialog,
+            )
             return
-        paths = matrix.save(Path("results"), time.strftime(f"confusion_{slot.name}_%Y%m%d_%H%M%S"))
-        self.status.set(f"Saved {', '.join(p.name for p in paths)} in the results folder")
+        paths = matrix.save(
+            Path("results"), time.strftime(f"confusion_{slot.name}_%Y%m%d_%H%M%S")
+        )
+        self.status.set(
+            f"Saved {', '.join(p.name for p in paths)} in the results folder"
+        )
 
     def clear_confusion(self) -> None:
         for slot in self.slots:
@@ -552,7 +765,13 @@ class Lab:
         self.engine.post(self.engine.reset)
 
     def _on_space(self, event) -> None:
-        if event.widget.winfo_class() in ("Text", "TEntry", "Entry", "TCombobox", "TSpinbox"):
+        if event.widget.winfo_class() in (
+            "Text",
+            "TEntry",
+            "Entry",
+            "TCombobox",
+            "TSpinbox",
+        ):
             return
         self.toggle_play()
 
@@ -576,8 +795,12 @@ class Lab:
                 self.source_text.set("No source")
             else:
                 length = f", {value.length} frames" if value.length else ""
-                self.source_text.set(f"{value.kind}  {value.name}  {value.width}x{value.height}")
-                self.status.set(f"{value.kind}: {value.name}  {value.width}x{value.height}{length}")
+                self.source_text.set(
+                    f"{value.kind}  {value.name}  {value.width}x{value.height}"
+                )
+                self.status.set(
+                    f"{value.kind}: {value.name}  {value.width}x{value.height}{length}"
+                )
         elif kind == "status":
             self.status.set(value)
         elif kind == "error":
@@ -588,8 +811,11 @@ class Lab:
         elif kind == "cameras":
             self.camera_names = [f"Camera {i}" for i in value]
             self.source_dialog.set_cameras(self.camera_names)
-            self.status.set(f"{len(self.camera_names)} camera(s) found" if self.camera_names
-                            else "No camera found. Check that no other program uses it, then Rescan.")
+            self.status.set(
+                f"{len(self.camera_names)} camera(s) found"
+                if self.camera_names
+                else "No camera found. Check that no other program uses it, then Rescan."
+            )
         elif kind == "reset":
             self.state_label.config(text="SEARCH", fg=T.MUTED)
             self.perf_label.config(text="")
@@ -613,7 +839,9 @@ class Lab:
             solver = result.results.get("solver")
             if solver is not None:
                 matches = solver.output.matches
-                slot.words = f"{sum(m.status == 'found' for m in matches)}/{len(matches)}"
+                slot.words = (
+                    f"{sum(m.status == 'found' for m in matches)}/{len(matches)}"
+                )
             per_slot[slot.name] = self._collect_views(slot, bundle, result, live)
         self.views_by_slot = per_slot
         labels: list[str] = []
@@ -635,7 +863,9 @@ class Lab:
                 return label
         if role == "render" and "AR output" in labels:
             return "AR output"
-        return "Input frame" if "Input frame" in labels else (labels[0] if labels else "")
+        return (
+            "Input frame" if "Input frame" in labels else (labels[0] if labels else "")
+        )
 
     def _collect_views(self, slot: Slot, bundle: Bundle, result, live: bool) -> dict:
         frame, results = bundle.frame, result.results
@@ -644,24 +874,43 @@ class Lab:
             if role not in results:
                 continue
             for name, image in results[role].debug_images.items():
-                if not (isinstance(image, np.ndarray) and image.ndim in (2, 3) and image.size):
-                    continue                              # debug_images must be images, not numbers or None
+                if not (
+                    isinstance(image, np.ndarray)
+                    and image.ndim in (2, 3)
+                    and image.size
+                ):
+                    continue  # debug_images must be images, not numbers or None
                 views[f"{role}: {name}"] = image
-            if role == "grid" and bundle.debug:        # a convenience drawn by the UI, not by the stage
+            if (
+                role == "grid" and bundle.debug
+            ):  # a convenience drawn by the UI, not by the stage
                 grid = results["grid"].output
                 if grid.found and grid.corners is not None:
                     overlay = frame.image.copy()
-                    cv2.polylines(overlay, [grid.corners.astype(np.int32).reshape(-1, 1, 2)], True, (0, 255, 0), 3)
+                    cv2.polylines(
+                        overlay,
+                        [grid.corners.astype(np.int32).reshape(-1, 1, 2)],
+                        True,
+                        (0, 255, 0),
+                        3,
+                    )
                     views["grid: corners on frame"] = overlay
-        if self.truth is not None:                       # evaluation needs the true letters
+        if self.truth is not None:  # evaluation needs the true letters
             if live:
                 if "reader" in results:
-                    slot.confusion.add(results["reader"].output, self.truth, f"frame {frame.frame_id}")
+                    slot.confusion.add(
+                        results["reader"].output, self.truth, f"frame {frame.frame_id}"
+                    )
                 if slot.confusion.readings:
                     views["reader: confusion matrix"] = slot.confusion.render()
             elif "reader" in results:
                 single = ConfusionMatrix()
-                if single.add(results["reader"].output, self.truth, f"frame {frame.frame_id}") is not None:
+                if (
+                    single.add(
+                        results["reader"].output, self.truth, f"frame {frame.frame_id}"
+                    )
+                    is not None
+                ):
                     views["reader: confusion matrix"] = single.render()
                     slot.single = single
         if "render" in results:
@@ -671,7 +920,9 @@ class Lab:
     def _show_views(self, bundle: Bundle, live: bool) -> None:
         images, captions = {}, {}
         for slot in self.slots:
-            images[slot.name] = self.views_by_slot.get(slot.name, {}).get(self.view_label)
+            images[slot.name] = self.views_by_slot.get(slot.name, {}).get(
+                self.view_label
+            )
             result = bundle.slots.get(slot.name)
             caption = slot.name
             if live and result is not None and result.state is not None:
@@ -695,10 +946,12 @@ class Lab:
         folder = Path("snapshots")
         folder.mkdir(exist_ok=True)
         safe = "".join(c if c.isalnum() else "_" for c in self.view_label)
-        path = folder / f"{time.strftime('%Y%m%d_%H%M%S')}_{self.selected_slot}_{safe}.png"
+        path = (
+            folder / f"{time.strftime('%Y%m%d_%H%M%S')}_{self.selected_slot}_{safe}.png"
+        )
         ok, data = cv2.imencode(".png", image)
         if ok:
-            data.tofile(str(path))                       # works on Windows paths with any characters
+            data.tofile(str(path))  # works on Windows paths with any characters
             self.status.set(f"Saved {path}")
 
     # ============================ timing, metrics, badges ============================
@@ -710,40 +963,76 @@ class Lab:
             return
         self.state_label.config(text=result.state.value, fg=state_color(result.state))
         color = T.GOOD if result.total_ms <= BUDGET_MS else T.WARN
-        self.perf_label.config(text=f"{result.fps:.0f} fps   {result.total_ms:.0f} ms", fg=color)
+        self.perf_label.config(
+            text=f"{result.fps:.0f} fps   {result.total_ms:.0f} ms", fg=color
+        )
 
     def _update_info(self, bundle: Bundle, live: bool) -> None:
         self._update_badges()
         now = time.perf_counter()
-        if live and now - self._last_info < 0.25:        # the tables do not need 30 updates a second
+        if (
+            live and now - self._last_info < 0.25
+        ):  # the tables do not need 30 updates a second
             return
         self._last_info = now
         tree = self.timing_tree
         tree.delete(*tree.get_children())
         results = [bundle.slots.get(s.name) for s in self.slots]
         for role in ROLES:
-            cells = [f"{r.results[role].timing_ms:.1f}" if r and role in r.results else "-" for r in results]
+            cells = [
+                f"{r.results[role].timing_ms:.1f}" if r and role in r.results else "-"
+                for r in results
+            ]
             if any(c != "-" for c in cells):
                 stub = " (stub)" if self.slots[0].pipeline.stages[role].is_stub else ""
                 tree.insert("", "end", values=[role + stub, *cells], tags=("default",))
-        tree.insert("", "end", values=["total ms", *[f"{r.total_ms:.1f}" if r else "-" for r in results]], tags=("total",))
+        tree.insert(
+            "",
+            "end",
+            values=["total ms", *[f"{r.total_ms:.1f}" if r else "-" for r in results]],
+            tags=("total",),
+        )
         if live:
-            tree.insert("", "end", values=["fps", *[f"{r.fps:.1f}" if r else "-" for r in results]], tags=("total",))
-            tree.insert("", "end", values=["state", *[r.state.value if r and r.state else "-" for r in results]],
-                        tags=("total",))
-        tree.insert("", "end", values=["words found", *[s.words or "-" for s in self.slots]], tags=("total",))
+            tree.insert(
+                "",
+                "end",
+                values=["fps", *[f"{r.fps:.1f}" if r else "-" for r in results]],
+                tags=("total",),
+            )
+            tree.insert(
+                "",
+                "end",
+                values=[
+                    "state",
+                    *[r.state.value if r and r.state else "-" for r in results],
+                ],
+                tags=("total",),
+            )
+        tree.insert(
+            "",
+            "end",
+            values=["words found", *[s.words or "-" for s in self.slots]],
+            tags=("total",),
+        )
         selected = bundle.slots.get(self.selected_slot)
         if selected is not None:
             over = selected.total_ms > BUDGET_MS
-            self.budget_label.config(text=f"Pipeline {self.selected_slot}: {selected.total_ms:.1f} ms of "
-                                          f"{BUDGET_MS:.1f} ms (15 FPS budget)", fg=T.WARN if over else T.GOOD)
+            self.budget_label.config(
+                text=f"Pipeline {self.selected_slot}: {selected.total_ms:.1f} ms of "
+                f"{BUDGET_MS:.1f} ms (15 FPS budget)",
+                fg=T.WARN if over else T.GOOD,
+            )
         lines = []
         for slot, result in zip(self.slots, results):
             if result is None:
                 continue
             lines.append(f"[{slot.name}]")
-            lines += [f"  {role}.{key} = {value:.3f}" for role in ROLES if role in result.results
-                      for key, value in result.results[role].metrics.items()]
+            lines += [
+                f"  {role}.{key} = {value:.3f}"
+                for role in ROLES
+                if role in result.results
+                for key, value in result.results[role].metrics.items()
+            ]
             if not any(result.results[r].metrics for r in result.results):
                 lines.append("  (no metrics: tick Debug images, or pause and inspect)")
             lines.append("")
@@ -765,8 +1054,9 @@ class Lab:
 
 
 def main() -> None:
-    try:                                            # sharp text on Windows high-DPI screens
+    try:  # sharp text on Windows high-DPI screens
         import ctypes
+
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
         pass
