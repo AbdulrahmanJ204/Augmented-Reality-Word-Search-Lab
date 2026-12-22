@@ -149,8 +149,11 @@ class ParamPanel(ScrollFrame):
         groups = list(dict.fromkeys(spec.group for spec in specs))     # groups in order of first use
         for group in groups:
             if group:
-                ttk.Label(self.body, text=group.upper(), style="Panel.Faint.TLabel").pack(anchor="w", padx=14, pady=(18, 0))
-                ttk.Separator(self.body).pack(fill="x", padx=14, pady=(4, 0))
+                band = tk.Frame(self.body, bg=T.RAISED)
+                band.pack(fill="x", padx=14, pady=(18, 0))
+                tk.Frame(band, bg=T.LILAC, width=6).pack(side="left", fill="y")
+                tk.Label(band, text=group, bg=T.RAISED, fg=T.TEXT, font=("Segoe UI", 10, "bold"),
+                         padx=10, pady=5).pack(side="left")
             for spec in specs:
                 if spec.group == group:
                     self._add_row(config, spec)
