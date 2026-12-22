@@ -7,6 +7,7 @@ from ar_wordsearch.core import Stage, StageContext, StageResult, param, register
 from ar_wordsearch.models import Frame, PreprocessOutput
 from ar_wordsearch.utils.filters import DENOISE_METHODS, denoise
 from ar_wordsearch.utils.illumination import ILLUMINATION_METHODS, correct_illumination
+from ar_wordsearch.utils.pyramid import downscale, downscale_binary
 from ar_wordsearch.utils.threshold import THRESHOLD_METHODS, binarize
 
 
@@ -14,23 +15,49 @@ from ar_wordsearch.utils.threshold import THRESHOLD_METHODS, binarize
 class PreprocessConfig:
     denoise: str = param("gaussian", group="Denoise", choices=DENOISE_METHODS)
     denoise_ksize: int = param(5, group="Denoise", minimum=3, maximum=15, step=2)
-    
-    illumination_method: str = param("clahe", group="Illumination", choices=ILLUMINATION_METHODS)
-    #Contrast Limited Adaptive Histogram Equlaization
-    clahe_clip: float = param(2.0, group="Illumination", minimum=1.0, maximum=8.0, step=0.5)
-    clahe_tile_grid_size: int = param(8, group="Illumination", minimum=2, maximum=32, step=2)
-    #Background method
-    background_ksize: int = param(41, group="Illumination", minimum=15, maximum=101, step=2)
-    
+
+    illumination_method: str = param(
+        "clahe", group="Illumination", choices=ILLUMINATION_METHODS
+    )
+    # Contrast Limited Adaptive Histogram Equlaization
+    clahe_clip: float = param(
+        2.0, group="Illumination", minimum=1.0, maximum=8.0, step=0.5
+    )
+    clahe_tile_grid_size: int = param(
+        8, group="Illumination", minimum=2, maximum=32, step=2
+    )
+    # Background method
+    background_ksize: int = param(
+        41, group="Illumination", minimum=15, maximum=101, step=2
+    )
+
     threshold: str = param("adaptive", group="Threshold", choices=THRESHOLD_METHODS)
-    threshold_block_size: int = param(31, group="Threshold", minimum=3, maximum=101, step=2)
+    threshold_block_size: int = param(
+        31, group="Threshold", minimum=3, maximum=101, step=2
+    )
     threshold_c: int = param(10, group="Threshold", minimum=0, maximum=30)
-    
-    pyramid_levels: int = param(1, group="Speed", minimum=0, maximum=3, help="0 = no downscaling")
-    
-    check_motion: bool = param(True, group="Frame quality", help="Turn off for image folders")
-    max_motion: float = param(4.0, group="Frame quality", minimum=0.0, maximum=50.0, step=0.5)
-    min_sharpness: float = param(50.0, group="Frame quality", minimum=0.0, maximum=1000.0, step=10.0)
+
+    pyramid_levels: int = param(
+        1, group="Speed", minimum=0, maximum=3, help="0 = no downscaling"
+    )
+    binary_downscale_thresh: int = param(
+        40,
+        group="Speed",
+        minimum=5,
+        maximum=200,
+        step=5,
+        help="Low threshold keeps thin grid lines when downscaling binary image",
+    )
+
+    check_motion: bool = param(
+        True, group="Frame quality", help="Turn off for image folders"
+    )
+    max_motion: float = param(
+        4.0, group="Frame quality", minimum=0.0, maximum=50.0, step=0.5
+    )
+    min_sharpness: float = param(
+        50.0, group="Frame quality", minimum=0.0, maximum=1000.0, step=10.0
+    )
 
 
 @register
@@ -43,16 +70,16 @@ class Preprocessor(Stage[Frame, PreprocessOutput]):
     Memory: remember the previous small gray image for the motion check; clear it in reset().
     Helpers (signatures only): utils/filters, illumination, threshold, pyramid, quality.
     """
+
     role = "preprocess"
     name = "default"
     Config = PreprocessConfig
     is_stub = True
     config: PreprocessConfig
+
     def reset(self) -> None:
-        pass   # TODO: forget the previous frame
-    
-            
-        
+        pass  # TODO: forget the previous frame
+
     def process(self, inp: Frame, ctx: StageContext) -> StageResult[PreprocessOutput]:
         cfg = self.config
 
@@ -71,6 +98,13 @@ class Preprocessor(Stage[Frame, PreprocessOutput]):
             cfg.threshold_c,
         )
 
+        # 4. Downscale (Pyramid)
+        small_gray, scale = downscale(illuminated, cfg.pyramid_levels)
+        small_binary = downscale_binary(
+            binary,
+            cfg.pyramid_levels,
+            thresh=cfg.binary_downscale_thresh,
+        )
         # Placeholder metrics until pyramid and quality helpers are wired up
         sharpness = 100.0
         motion_score = 0.0
@@ -80,8 +114,8 @@ class Preprocessor(Stage[Frame, PreprocessOutput]):
         out = PreprocessOutput(
             gray=illuminated,
             binary=binary,
-            small_gray=illuminated,
-            small_binary=binary,
+            small_gray=small_gray,
+            small_binary=small_binary,
             scale=scale,
             motion_score=motion_score,
             sharpness=sharpness,
@@ -90,8 +124,19 @@ class Preprocessor(Stage[Frame, PreprocessOutput]):
 
         images, metrics = {}, {}
         if ctx.debug:
-            images = {"gray": gray, "denoised": denoised, "illuminated": illuminated, "binary": binary}
-            metrics = {"sharpness": sharpness, "motion_score": motion_score,
-                    "is_stable": float(is_stable), "scale": scale}
+            images = {
+                "gray": gray,
+                "denoised": denoised,
+                "illuminated": illuminated,
+                "binary": binary,
+                "small_gray": small_gray,
+                "small_binary": small_binary,
+            }
+            metrics = {
+                "sharpness": sharpness,
+                "motion_score": motion_score,
+                "is_stable": float(is_stable),
+                "scale": scale,
+            }
 
         return StageResult(out, images, metrics)
