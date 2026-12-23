@@ -25,8 +25,7 @@ def make_input(grid):
 # ----- lesson 2: drawing on the flat grid -----
 
 def flat_colors(grid, solution):
-    drawn = R.draw_overlay(grid, solution, 16)
-    return drawn[0] if isinstance(drawn, tuple) else drawn
+    return R.draw_overlay(grid, solution, 16)[0]
 
 
 def test_line_covers_the_center_of_every_letter(grid):
@@ -93,3 +92,26 @@ def test_lines_change_the_letters_on_the_frame_and_nothing_far_away(make_input, 
         assert changed[int(y) - 2:int(y) + 3, int(x) - 2:int(x) + 3].any()
     x, y = grid.cell_center_frame((5, 0))  # no word goes through this cell
     assert not changed[int(y), int(x)]
+
+
+# ----- lesson 4: masks and blending -----
+
+@pytest.mark.parametrize("alpha", [0.1, 0.5, 1.0])
+def test_blend_follows_the_formula_inside_a_line(alpha):
+    image = np.full((1, 2, 3), 200, np.uint8)
+    colors = np.zeros((1, 2, 3), np.uint8)
+    colors[0, 0] = (60, 76, 231)
+    R.blend(image, colors, np.uint8([[255, 0]]), alpha)
+    assert np.abs(image[0, 0] - ((1 - alpha) * 200 + alpha * np.array([60, 76, 231]))).max() <= 1
+    assert (image[0, 1] == 200).all()       # no line here: unchanged
+
+
+def test_line_edges_are_not_darker_than_both_the_paper_and_the_line(make_input, grid):
+    white = Frame(np.full((720, 1280, 3), 255, np.uint8), 0, 0.0)
+    stage = R.Renderer()
+    stage.config.alpha = 1.0
+    image = stage.run(make_input(frame=white)).output.image.astype(int)
+    x, y = (int(v) for v in grid.cell_center_frame((0, 3)))   # the middle of CAMERA, a nearly flat line
+    column = image[y - 14:y + 15, x]
+    assert (column >= np.array(R.COLORS[0]) - 3).all()        # dark edges would fall below the line color
+    assert (column[[0, -1]] == 255).all()

@@ -19,23 +19,38 @@ class RenderConfig:
     pose_smoothing: float = param(0.5, group="Drawing", minimum=0.0, maximum=0.95, step=0.05, help="0 = no smoothing")
 
 
-def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int) -> np.ndarray:
-    """Draw the word lines on a flat canvas the size of the warped grid. Returns BGR lines on black."""
+def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int):
+    """Draw the word lines on a flat canvas the size of the warped grid.
+
+    Returns (colors, coverage). colors: BGR lines on black. coverage: 0..255, how much
+    of each pixel a line fills (in between on the smooth edges).
+    """
     size = (grid.rows * grid.cell_size, grid.cols * grid.cell_size)
     colors = np.zeros((*size, 3), np.uint8)
+    coverage = np.zeros(size, np.uint8)
     for i, match in enumerate(solution.matches):
         if match.status == "missing":
             continue
         start = tuple(int(v) for v in grid.cell_center_grid(match.cells[0]))
         end = tuple(int(v) for v in grid.cell_center_grid(match.cells[-1]))
         cv2.line(colors, start, end, COLORS[i % len(COLORS)], thickness, cv2.LINE_AA)
-    return colors
+        cv2.line(coverage, start, end, 255, thickness, cv2.LINE_AA)
+    return colors, coverage
 
 
 def project(image: np.ndarray, homography: np.ndarray, frame_shape) -> np.ndarray:
     """Move a flat grid image onto the frame. homography is frame -> grid, so invert it."""
     height, width = frame_shape[:2]
     return cv2.warpPerspective(image, np.linalg.inv(homography), (width, height))
+
+
+def blend(image: np.ndarray, colors: np.ndarray, coverage: np.ndarray, alpha: float) -> None:
+    """Mix the lines into the picture, in place. Only pixels under a line change."""
+    mask = coverage > 0
+    weight = alpha * coverage[mask][:, None] / 255.0
+    # `colors` was drawn on black, so its edge pixels are already scaled by the coverage
+    mixed = image[mask] * (1 - weight) + colors[mask] * alpha
+    image[mask] = np.clip(mixed, 0, 255).astype(np.uint8)
 
 
 @register
@@ -69,12 +84,13 @@ class Renderer(Stage[RenderInput, RenderOutput]):
         return StageResult(RenderOutput(image))
 
     def _draw_words(self, image: np.ndarray, inp: RenderInput) -> None:
-        """Put the word lines on `image`, in place."""
-        colors = project(self._overlay_for(inp.grid, inp.solution), inp.homography, image.shape)
-        mask = colors.any(axis=2)
-        image[mask] = colors[mask]
+        """Blend the word lines into `image`, in place."""
+        colors, coverage = self._overlay_for(inp.grid, inp.solution)
+        frame_colors = project(colors, inp.homography, image.shape)
+        frame_coverage = project(coverage, inp.homography, image.shape)
+        blend(image, frame_colors, frame_coverage, self.config.alpha)
 
-    def _overlay_for(self, grid: GridOutput, solution: SolverOutput) -> np.ndarray:
+    def _overlay_for(self, grid: GridOutput, solution: SolverOutput):
         """The flat canvas, redrawn only when something that affects it changes."""
         key = (grid.rows, grid.cols, grid.cell_size, self.config.line_thickness,
                tuple((m.word, m.status, tuple(map(tuple, m.cells))) for m in solution.matches))
