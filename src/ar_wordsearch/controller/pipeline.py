@@ -91,7 +91,7 @@ class Pipeline:
         if grid.found:
             self._grid = grid
             self._stable_count = 1
-            self.state = State.LOCK
+            self.state = State.TRACK if self.config.skip_read else State.LOCK
 
     def _lock(self, pre, ctx, results):
         grid = self._run("grid", pre, ctx, results)

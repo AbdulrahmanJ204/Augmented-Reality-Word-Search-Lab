@@ -41,6 +41,13 @@ n_features: int = param(500, minimum=100, maximum=2000, step=100, group="ORB", h
 A number with `minimum` and `maximum` is a slider, `choices=[...]` is a dropdown, and a `bool` is a checkbox.
 `group="..."` puts the control under a titled section; controls with no group stay at the top.
 
+## Watching the tracker in the full pipeline
+1. Open a source and press Play.
+2. In the **controller** stage page, tick `skip_read`: SEARCH then goes straight to TRACK (no LOCK or READ), and a lost paper goes back to SEARCH.
+3. The camera shows **tracker: pose on frame** by itself while the state is TRACK: an orange outline with `quality` and `error`. It is drawn by the Lab, so Debug images need not be on. Pick another view in the View menu and the Lab keeps your choice.
+
+Untick `skip_read` before handing the project in: the real flow needs READ to read the letters.
+
 ## Tools (run from the project folder)
 | Who | Command | What it does |
 |---|---|---|
