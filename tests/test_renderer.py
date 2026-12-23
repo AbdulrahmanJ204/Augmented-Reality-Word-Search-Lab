@@ -70,3 +70,26 @@ def test_works_before_the_puzzle_is_solved_and_keeps_the_camera_frame(make_input
     out = R.Renderer().run(inp, StageContext(debug=True)).output.image
     assert out.shape == before.shape
     assert np.array_equal(inp.frame.image, before)  # it draws on a copy
+
+
+# ----- lesson 3: homography -----
+
+def test_projected_point_lands_where_the_letter_is_on_the_frame(grid):
+    for cell in [(0, 0), (0, 9), (5, 5), (9, 0), (9, 9)]:
+        dot = np.zeros((480, 480), np.uint8)
+        x, y = (int(v) for v in grid.cell_center_grid(cell))
+        dot[y - 3:y + 4, x - 3:x + 4] = 255
+        ys, xs = np.nonzero(R.project(dot, grid.homography, (720, 1280)) > 127)
+        true_x, true_y = grid.cell_center_frame(cell)
+        assert abs(xs.mean() - true_x) < 1 and abs(ys.mean() - true_y) < 1
+
+
+def test_lines_change_the_letters_on_the_frame_and_nothing_far_away(make_input, grid):
+    inp = make_input()
+    image = R.Renderer().run(inp).output.image
+    changed = (image != inp.frame.image).any(axis=2)
+    for cell in testbench.EXPECTED["CAMERA"]:
+        x, y = grid.cell_center_frame(cell)
+        assert changed[int(y) - 2:int(y) + 3, int(x) - 2:int(x) + 3].any()
+    x, y = grid.cell_center_frame((5, 0))  # no word goes through this cell
+    assert not changed[int(y), int(x)]

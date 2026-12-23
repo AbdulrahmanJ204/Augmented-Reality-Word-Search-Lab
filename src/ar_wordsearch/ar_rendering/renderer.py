@@ -32,6 +32,12 @@ def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int) -> np
     return colors
 
 
+def project(image: np.ndarray, homography: np.ndarray, frame_shape) -> np.ndarray:
+    """Move a flat grid image onto the frame. homography is frame -> grid, so invert it."""
+    height, width = frame_shape[:2]
+    return cv2.warpPerspective(image, np.linalg.inv(homography), (width, height))
+
+
 @register
 class Renderer(Stage[RenderInput, RenderOutput]):
     """Draws the result on the camera frame itself.
@@ -45,7 +51,6 @@ class Renderer(Stage[RenderInput, RenderOutput]):
     role = "render"
     name = "default"
     Config = RenderConfig
-    is_stub = True  # the lines are not on the camera frame yet
 
     def __init__(self, config=None):
         super().__init__(config)
@@ -57,17 +62,17 @@ class Renderer(Stage[RenderInput, RenderOutput]):
 
     def process(self, inp: RenderInput, ctx: StageContext) -> StageResult[RenderOutput]:
         image = inp.frame.image.copy()
-        debug_images = {}
-        if inp.grid is not None and inp.solution is not None:
-            colors = self._overlay_for(inp.grid, inp.solution)
-            if ctx.debug:
-                debug_images["flat lines"] = colors
-                if inp.grid.warped is not None:
-                    paper = cv2.cvtColor(inp.grid.warped, cv2.COLOR_GRAY2BGR)
-                    debug_images["flat lines on the flat grid"] = cv2.addWeighted(paper, 0.5, colors, 0.5, 0)
+        if inp.homography is not None and inp.grid is not None and inp.solution is not None:
+            self._draw_words(image, inp)
         cv2.putText(image, f"{inp.state}  {inp.fps:.0f} FPS", (10, 30),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
-        return StageResult(RenderOutput(image), debug_images)
+        return StageResult(RenderOutput(image))
+
+    def _draw_words(self, image: np.ndarray, inp: RenderInput) -> None:
+        """Put the word lines on `image`, in place."""
+        colors = project(self._overlay_for(inp.grid, inp.solution), inp.homography, image.shape)
+        mask = colors.any(axis=2)
+        image[mask] = colors[mask]
 
     def _overlay_for(self, grid: GridOutput, solution: SolverOutput) -> np.ndarray:
         """The flat canvas, redrawn only when something that affects it changes."""
