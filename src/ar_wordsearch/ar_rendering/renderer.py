@@ -5,6 +5,7 @@ import numpy as np
 
 from ar_wordsearch.core import Stage, StageContext, StageResult, param, register
 from ar_wordsearch.models import GridOutput, RenderInput, RenderOutput, SolverOutput
+from ar_wordsearch.utils.occlusion import occlusion_mask
 
 # BGR, one color per word (the puzzle has at most 10 words)
 COLORS = [(60, 76, 231), (219, 134, 46), (96, 174, 39), (18, 156, 243), (173, 68, 142),
@@ -19,6 +20,9 @@ class RenderConfig:
     pose_smoothing: float = param(0.5, group="Drawing", minimum=0.0, maximum=0.95, step=0.05, help="0 = no smoothing")
     max_jump: float = param(40.0, group="Drawing", minimum=5.0, maximum=200.0, step=5.0,
                             help="A corner that moves more than this (px) is not smoothed")
+    hide_covered: bool = param(True, group="Occlusion", help="Do not draw over a hand or pen")
+    occlusion_threshold: float = param(0.5, group="Occlusion", minimum=0.1, maximum=0.9, step=0.05,
+                                       help="A cell scoring below this is covered")
 
 
 def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int):
@@ -86,7 +90,7 @@ class Renderer(Stage[RenderInput, RenderOutput]):
     word through its cell centers with round ends (redrawn only when the solution changes);
     projected onto the frame with the inverse homography, with the pose smoothed over time.
     Status bar: found words in their colors, missing words in another color, state, FPS.
-    Must not draw over cells covered by a hand or pen.
+    Does not draw over cells covered by a hand or pen.
     """
     role = "render"
     name = "default"
@@ -103,21 +107,25 @@ class Renderer(Stage[RenderInput, RenderOutput]):
 
     def process(self, inp: RenderInput, ctx: StageContext) -> StageResult[RenderOutput]:
         image = inp.frame.image.copy()
-        metrics = {}
+        debug_images, metrics = {}, {}
 
         if inp.homography is None:  # no paper: forget the old position
             self._smoother.reset()
         elif inp.grid is not None and inp.solution is not None:
-            self._draw_words(image, inp)
+            covered = self._draw_words(image, inp)
             if ctx.debug:
                 metrics["smoothing_gap_px"] = self._smoother.gap
+                if covered is not None:
+                    debug_images["covered cells"] = covered
+                    size = inp.grid.cell_size
+                    metrics["covered_cells"] = float(np.count_nonzero(covered[::size, ::size]))
 
         cv2.putText(image, f"{inp.state}  {inp.fps:.0f} FPS", (10, 30),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
-        return StageResult(RenderOutput(image), metrics=metrics)
+        return StageResult(RenderOutput(image), debug_images, metrics)
 
-    def _draw_words(self, image: np.ndarray, inp: RenderInput) -> None:
-        """Blend the word lines into `image`, in place."""
+    def _draw_words(self, image: np.ndarray, inp: RenderInput) -> np.ndarray | None:
+        """Blend the word lines into `image`. Returns the covered mask (grid coordinates)."""
         cfg, grid = self.config, inp.grid
         width, height = grid.cols * grid.cell_size, grid.rows * grid.cell_size
         colors, coverage = self._overlay_for(grid, inp.solution)
@@ -125,7 +133,19 @@ class Renderer(Stage[RenderInput, RenderOutput]):
         steady = self._smoother.smooth(inp.homography, width, height, cfg.pose_smoothing, cfg.max_jump)
         frame_colors = project(colors, steady, image.shape)
         frame_coverage = project(coverage, steady, image.shape)
+
+        covered = None
+        if cfg.hide_covered and grid.warped is not None:
+            gray = cv2.cvtColor(inp.frame.image, cv2.COLOR_BGR2GRAY)
+            covered = occlusion_mask(grid.warped, gray, inp.homography, grid.cell_size,
+                                     cfg.occlusion_threshold)
+            # the UNsmoothed homography: the hand is where the camera sees it now
+            hidden = project(covered, inp.homography, image.shape) > 0
+            frame_colors[hidden] = 0
+            frame_coverage[hidden] = 0
+
         blend(image, frame_colors, frame_coverage, cfg.alpha)
+        return covered
 
     def _overlay_for(self, grid: GridOutput, solution: SolverOutput):
         """The flat canvas, redrawn only when something that affects it changes."""

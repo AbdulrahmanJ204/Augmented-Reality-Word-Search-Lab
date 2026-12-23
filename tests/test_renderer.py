@@ -160,3 +160,22 @@ def test_old_position_is_forgotten_when_the_paper_is_lost(make_input):
     stage.run(make_input())
     stage.run(make_input(homography=None))
     assert stage._smoother.corners is None
+
+
+# ----- lesson 6: not drawing over a hand -----
+
+def test_line_stops_at_a_covered_cell_and_continues_elsewhere(make_input, grid):
+    inp = make_input()
+    x, y = (int(v) for v in grid.cell_center_frame((0, 3)))      # the third letter of CAMERA
+    inp.frame.image[y - 26:y + 27, x - 26:x + 27] = (125, 160, 215)
+    stage = R.Renderer()
+    result = stage.run(inp, StageContext(debug=True))
+    changed = (result.output.image != inp.frame.image).any(axis=2)
+    assert not changed[y - 8:y + 9, x - 8:x + 9].any()
+    x2, y2 = (int(v) for v in grid.cell_center_frame((0, 5)))
+    assert changed[y2 - 8:y2 + 9, x2 - 8:x2 + 9].any()
+    assert result.metrics["covered_cells"] >= 1
+
+    stage.config.hide_covered = False
+    changed = (stage.run(inp).output.image != inp.frame.image).any(axis=2)
+    assert changed[y - 5:y + 6, x - 5:x + 6].all()
