@@ -4,6 +4,7 @@ import pytest
 
 from ar_wordsearch import testbench
 from ar_wordsearch.ar_rendering import renderer as R
+from ar_wordsearch.ar_rendering.measure import renderer_alone, reprojection_error
 from ar_wordsearch.core import StageContext
 from ar_wordsearch.models import Frame, RenderInput, SolverOutput, WordMatch
 
@@ -211,3 +212,16 @@ def test_mirror_flips_the_picture_but_not_the_status_bar(make_input):
     a, b = normal.run(make_input()).output.image, mirrored.run(make_input()).output.image
     assert np.array_equal(a[:640], b[:640, ::-1])
     assert np.array_equal(a[-20:, :60], b[-20:, :60])
+
+
+# ----- reprojection error -----
+
+def test_reprojection_error_is_the_distance_at_each_corner():
+    true = testbench.corners_at(0)
+    assert np.allclose(reprojection_error(true, true), 0)
+    assert np.allclose(reprojection_error(true + [3, 4], true), 5)
+
+
+def test_drawn_corners_are_exact_without_smoothing_and_close_with_it():
+    assert np.max(renderer_alone("clean", 0.0, 20)) < 0.1
+    assert np.max(renderer_alone("clean", 0.5, 20)) < 5

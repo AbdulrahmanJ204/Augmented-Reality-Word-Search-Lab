@@ -51,6 +51,8 @@ class Scene:
     def __init__(self, name: str):
         self.name = name
         self.source = testbench.SampleSource()
+        noise = np.random.default_rng(0).normal(0, 4, (720, 1280)).astype(np.int16)  # camera noise
+        self.noise = np.dstack([noise] * 3)
         first = self._photo(0)
         # like the pipeline: the grid as it was read, before any hand came in
         self.grid = testbench.true_grid(0, cv2.cvtColor(first, cv2.COLOR_BGR2GRAY))
@@ -59,8 +61,8 @@ class Scene:
     def _photo(self, i: int) -> np.ndarray:
         self.source.seek(i)
         image = self.source.read().image
-        noise = np.random.default_rng(i).normal(0, 4, image.shape[:2])  # camera noise
-        return np.clip(image + noise[..., None], 0, 255).astype(np.uint8)
+        noise = np.roll(self.noise, 37 * i, axis=0)  # made once and shifted: much faster than new noise
+        return cv2.add(image, noise, dtype=cv2.CV_8U)
 
     def input(self, i: int, fps: float = FPS) -> RenderInput:
         position = 0 if self.name == "shake" else i % testbench.SampleSource.LENGTH
