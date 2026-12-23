@@ -54,10 +54,10 @@ class PreprocessConfig:
         True, group="Frame quality", help="Turn off for image folders"
     )
     max_motion: float = param(
-        4.0, group="Frame quality", minimum=0.0, maximum=50.0, step=0.5
+        8.0, group="Frame quality", minimum=0.0, maximum=50.0, step=0.5
     )
     min_sharpness: float = param(
-        50.0, group="Frame quality", minimum=0.0, maximum=1000.0, step=10.0
+        15.0, group="Frame quality", minimum=0.0, maximum=1000.0, step=10.0
     )
 
 
