@@ -111,12 +111,6 @@ class Preprocessor(Stage[Frame, PreprocessOutput]):
             not cfg.check_motion or motion_val <= cfg.max_motion
         )
 
-        small_binary = downscale_binary(
-            binary,
-            cfg.pyramid_levels,
-            thresh=cfg.binary_downscale_thresh,
-        )
-
         out = PreprocessOutput(
             gray=illuminated,
             binary=binary,
