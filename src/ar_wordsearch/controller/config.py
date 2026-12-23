@@ -6,7 +6,6 @@ from ar_wordsearch.core import param
 @dataclass
 class ControllerConfig:
     """FSM thresholds. Not a Stage, but the Lab builds widgets from it the same way."""
-    skip_read: bool = param(False, group="States", help="SEARCH goes straight to TRACK (no LOCK or READ). For testing the tracker alone")
     lock_frames: int = param(5, group="Lock", minimum=1, maximum=30, help="Frames with a steady grid before reading")
     lock_tolerance_px: float = param(3.0, group="Lock", minimum=0.5, maximum=20.0, step=0.5,
                                      help="Max corner movement between frames to count as steady")
