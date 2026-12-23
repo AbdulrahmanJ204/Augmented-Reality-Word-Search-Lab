@@ -10,11 +10,12 @@ from ar_wordsearch.utils.occlusion import occlusion_mask
 # BGR, one color per word (the puzzle has at most 10 words)
 COLORS = [(60, 76, 231), (219, 134, 46), (96, 174, 39), (18, 156, 243), (173, 68, 142),
           (133, 160, 22), (153, 67, 232), (45, 110, 143), (160, 80, 40), (30, 120, 120)]
+WHITE = (255, 255, 255)
 
 
 @dataclass
 class RenderConfig:
-    mirror: bool = param(False, group="Drawing", help="For webcams that mirror the image")
+    mirror: bool = param(False, group="Drawing", help="Flip the shown picture, for mirrored webcams")
     line_thickness: int = param(16, group="Drawing", minimum=2, maximum=40)
     alpha: float = param(0.5, group="Drawing", minimum=0.1, maximum=1.0, step=0.05)
     pose_smoothing: float = param(0.5, group="Drawing", minimum=0.0, maximum=0.95, step=0.05, help="0 = no smoothing")
@@ -82,6 +83,43 @@ def blend(image: np.ndarray, colors: np.ndarray, coverage: np.ndarray, alpha: fl
     image[mask] = np.clip(mixed, 0, 255).astype(np.uint8)
 
 
+def draw_status_bar(image: np.ndarray, solution: SolverOutput | None, state: str, fps: float) -> None:
+    """State, FPS and one box per word at the bottom of the picture."""
+    boxes = [(f"{state}  {fps:.0f} FPS", None, None)]  # (text, fill, border)
+    if solution is not None:
+        missing = []
+        for i, match in enumerate(solution.matches):
+            if match.status == "missing":
+                missing.append((match.word, (110, 110, 110), (90, 90, 255)))
+            else:
+                mark = "?" if match.status == "uncertain" else ""
+                boxes.append((match.word + mark, COLORS[i % len(COLORS)], None))
+        if missing:
+            boxes.append(("NOT FOUND:", None, None))
+            boxes.extend(missing)
+
+    height, width = image.shape[:2]
+    font, scale, pad, row_height = cv2.FONT_HERSHEY_SIMPLEX, 0.55, 8, 30
+    placed, x, row = [], pad, 0
+    for text, fill, border in boxes:
+        box_width = cv2.getTextSize(text, font, scale, 1)[0][0] + 2 * pad
+        if x + box_width > width - pad and x > pad:  # wrap to the next row
+            x, row = pad, row + 1
+        placed.append((x, row, box_width, text, fill, border))
+        x += box_width + pad
+
+    top = max(0, height - (row + 1) * row_height - pad)
+    image[top:] = (image[top:] * 0.35).astype(np.uint8)  # darken so text is readable
+    for x, row, box_width, text, fill, border in placed:
+        y = top + pad // 2 + row * row_height
+        corner = (x + box_width, y + row_height - 6)
+        if fill is not None:
+            cv2.rectangle(image, (x, y), corner, fill, -1)
+        if border is not None:
+            cv2.rectangle(image, (x, y), corner, border, 2)
+        cv2.putText(image, text, (x + pad, y + row_height - 13), font, scale, WHITE, 1, cv2.LINE_AA)
+
+
 @register
 class Renderer(Stage[RenderInput, RenderOutput]):
     """Draws the result on the camera frame itself.
@@ -120,8 +158,9 @@ class Renderer(Stage[RenderInput, RenderOutput]):
                     size = inp.grid.cell_size
                     metrics["covered_cells"] = float(np.count_nonzero(covered[::size, ::size]))
 
-        cv2.putText(image, f"{inp.state}  {inp.fps:.0f} FPS", (10, 30),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+        if self.config.mirror:  # before the status bar, so its text stays readable
+            image = cv2.flip(image, 1)
+        draw_status_bar(image, inp.solution, inp.state, inp.fps)
         return StageResult(RenderOutput(image), debug_images, metrics)
 
     def _draw_words(self, image: np.ndarray, inp: RenderInput) -> np.ndarray | None:

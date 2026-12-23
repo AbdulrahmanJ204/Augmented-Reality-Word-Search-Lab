@@ -179,3 +179,35 @@ def test_line_stops_at_a_covered_cell_and_continues_elsewhere(make_input, grid):
     stage.config.hide_covered = False
     changed = (stage.run(inp).output.image != inp.frame.image).any(axis=2)
     assert changed[y - 5:y + 6, x - 5:x + 6].all()
+
+
+# ----- status bar and mirror -----
+
+def has_color(image, color):
+    return (image == np.array(color, np.uint8)).all(axis=2).any()
+
+
+def test_status_bar_shows_found_words_in_their_color_and_missing_ones_in_another():
+    image = np.full((720, 1280, 3), 255, np.uint8)
+    solution = SolverOutput([WordMatch("CAMERA", "found", [(0, 0)]), WordMatch("ROBOT", "missing")], "t")
+    R.draw_status_bar(image, solution, "TRACK", 20)
+    assert has_color(image, R.COLORS[0])
+    assert not has_color(image, R.COLORS[1])    # a missing word does not get its line color
+    assert has_color(image, (90, 90, 255))
+    assert (image[:600] == 255).all()           # only the bottom changes
+
+
+def test_status_bar_wraps_ten_long_words_inside_a_narrow_picture():
+    image = np.full((480, 640, 3), 255, np.uint8)
+    words = SolverOutput([WordMatch("HOMOGRAPHYXYZ", "found", [(0, 0)]) for _ in range(10)], "t")
+    R.draw_status_bar(image, words, "TRACK", 20)
+    assert all(has_color(image, color) for color in R.COLORS)
+    assert not any(has_color(image[:, -4:], color) for color in R.COLORS)
+
+
+def test_mirror_flips_the_picture_but_not_the_status_bar(make_input):
+    normal, mirrored = R.Renderer(), R.Renderer()
+    mirrored.config.mirror = True
+    a, b = normal.run(make_input()).output.image, mirrored.run(make_input()).output.image
+    assert np.array_equal(a[:640], b[:640, ::-1])
+    assert np.array_equal(a[-20:, :60], b[-20:, :60])
