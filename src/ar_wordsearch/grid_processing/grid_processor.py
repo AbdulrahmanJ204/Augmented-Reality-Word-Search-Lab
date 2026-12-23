@@ -168,6 +168,8 @@ class GridProcessor(Stage[PreprocessOutput, GridOutput]):
             work = warp_to_grid(inp.small_gray, H_tmp, w, h)
             reg = grid_regularity(
                 work,
+                min_cells=cfg.min_cells,
+                max_cells=cfg.max_cells,
                 border_trim=cfg.border_trim,
                 ink_thresh_offset=cfg.ink_thresh_offset,
             )
