@@ -41,6 +41,11 @@ n_features: int = param(500, minimum=100, maximum=2000, step=100, group="ORB", h
 A number with `minimum` and `maximum` is a slider, `choices=[...]` is a dropdown, and a `bool` is a checkbox.
 `group="..."` puts the control under a titled section; controls with no group stay at the top.
 
+## Watching a stage in the full pipeline
+Press Play, tick Options > Debug images, and click your stage in the Stages panel. The camera then shows that stage's debug images,
+and keeps following the state until you pick a View yourself. While the renderer is still a stub, "AR output" is not chosen automatically.
+Your stage must return its images in `debug_images` (for example the tracker's outline, drawn on the frame).
+
 ## Tools (run from the project folder)
 | Who | Command | What it does |
 |---|---|---|

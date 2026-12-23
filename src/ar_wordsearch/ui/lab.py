@@ -57,6 +57,8 @@ class Lab:
         self.engine = Engine(self.slots)
         self.playing = False
         self.truth = None
+        self._render_stub = False
+        self._view_auto = True
         self.camera_names: list[str] = []
         self.view_label = ""
         self.views_by_slot: dict[str, dict] = {}
@@ -148,7 +150,7 @@ class Lab:
 
         self.force_var = tk.StringVar(value=State.SEARCH.value)
         self.record_var = tk.BooleanVar(value=False)
-        self.debug_var = tk.BooleanVar(value=True)
+        self.debug_var = tk.BooleanVar(value=False)
         options = ttk.Menubutton(right, text="Options")
         options.pack(side="right")
         self.test_var = tk.StringVar(value="Test: off")
@@ -848,14 +850,15 @@ class Lab:
         for views in per_slot.values():
             labels += [label for label in views if label not in labels]
         self.view_box["values"] = labels
-        if self.view_label not in labels:
-            self.view_label = self._preferred(labels, live)
+        if self.view_label not in labels or (self._view_auto and live):
+            self.view_label = self._preferred(labels, live)   # follows the state until the user picks a view
+            self._view_auto = True
         self.view_var.set(self.view_label)
         self._show_views(bundle, live)
         self._update_info(bundle, live)
 
     def _preferred(self, labels: list[str], live: bool) -> str:
-        if live and "AR output" in labels:
+        if live and "AR output" in labels and not self._render_stub:   # a stub renderer draws nothing real
             return "AR output"
         role = self.role_var.get()
         for label in labels:
@@ -913,6 +916,7 @@ class Lab:
                 ):
                     views["reader: confusion matrix"] = single.render()
                     slot.single = single
+        self._render_stub = bool(getattr(slot.pipeline.stages.get("render"), "is_stub", False))
         if "render" in results:
             views["AR output"] = results["render"].output.image
         return views
@@ -936,6 +940,7 @@ class Lab:
 
     def _on_view(self, event=None) -> None:
         self.view_label = self.view_var.get()
+        self._view_auto = False
         if self._last_bundle is not None:
             self._show_views(self._last_bundle, self._last_bundle.mode == "live")
 
