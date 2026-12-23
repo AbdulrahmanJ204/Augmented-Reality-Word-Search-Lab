@@ -81,7 +81,7 @@ def compose(result) -> np.ndarray:
     image = result.output.image
     if not result.debug_images:
         return image
-    height, side = image.shape[0], 360
+    height, side = image.shape[0], 330
     column = np.full((height, side, 3), 40, np.uint8)
     y = 0
     for name, debug in result.debug_images.items():
