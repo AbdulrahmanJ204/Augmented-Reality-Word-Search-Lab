@@ -17,6 +17,8 @@ class RenderConfig:
     line_thickness: int = param(16, group="Drawing", minimum=2, maximum=40)
     alpha: float = param(0.5, group="Drawing", minimum=0.1, maximum=1.0, step=0.05)
     pose_smoothing: float = param(0.5, group="Drawing", minimum=0.0, maximum=0.95, step=0.05, help="0 = no smoothing")
+    max_jump: float = param(40.0, group="Drawing", minimum=5.0, maximum=200.0, step=5.0,
+                            help="A corner that moves more than this (px) is not smoothed")
 
 
 def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int):
@@ -36,6 +38,29 @@ def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int):
         cv2.line(colors, start, end, COLORS[i % len(COLORS)], thickness, cv2.LINE_AA)
         cv2.line(coverage, start, end, 255, thickness, cv2.LINE_AA)
     return colors, coverage
+
+
+class PoseSmoother:
+    """Exponential moving average of the 4 grid corners in the frame."""
+
+    def __init__(self):
+        self.corners = None
+        self.gap = 0.0  # pixels between the used corners and the newest estimate
+
+    def reset(self) -> None:
+        self.corners = None
+        self.gap = 0.0
+
+    def smooth(self, homography, width, height, amount, max_jump):
+        square = np.float32([[0, 0], [width, 0], [width, height], [0, height]])
+        new = cv2.perspectiveTransform(square.reshape(-1, 1, 2), np.linalg.inv(homography))
+        new = new.reshape(4, 2)
+        if self.corners is None or np.linalg.norm(new - self.corners, axis=1).max() > max_jump:
+            self.corners = new  # first frame or a big jump: do not average
+        else:
+            self.corners = amount * self.corners + (1 - amount) * new
+        self.gap = float(np.linalg.norm(new - self.corners, axis=1).max())
+        return cv2.getPerspectiveTransform(self.corners.astype(np.float32), square)
 
 
 def project(image: np.ndarray, homography: np.ndarray, frame_shape) -> np.ndarray:
@@ -72,23 +97,35 @@ class Renderer(Stage[RenderInput, RenderOutput]):
         self.reset()
 
     def reset(self) -> None:
+        self._smoother = PoseSmoother()
         self._overlay_key = None
         self._overlay = None
 
     def process(self, inp: RenderInput, ctx: StageContext) -> StageResult[RenderOutput]:
         image = inp.frame.image.copy()
-        if inp.homography is not None and inp.grid is not None and inp.solution is not None:
+        metrics = {}
+
+        if inp.homography is None:  # no paper: forget the old position
+            self._smoother.reset()
+        elif inp.grid is not None and inp.solution is not None:
             self._draw_words(image, inp)
+            if ctx.debug:
+                metrics["smoothing_gap_px"] = self._smoother.gap
+
         cv2.putText(image, f"{inp.state}  {inp.fps:.0f} FPS", (10, 30),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
-        return StageResult(RenderOutput(image))
+        return StageResult(RenderOutput(image), metrics=metrics)
 
     def _draw_words(self, image: np.ndarray, inp: RenderInput) -> None:
         """Blend the word lines into `image`, in place."""
-        colors, coverage = self._overlay_for(inp.grid, inp.solution)
-        frame_colors = project(colors, inp.homography, image.shape)
-        frame_coverage = project(coverage, inp.homography, image.shape)
-        blend(image, frame_colors, frame_coverage, self.config.alpha)
+        cfg, grid = self.config, inp.grid
+        width, height = grid.cols * grid.cell_size, grid.rows * grid.cell_size
+        colors, coverage = self._overlay_for(grid, inp.solution)
+
+        steady = self._smoother.smooth(inp.homography, width, height, cfg.pose_smoothing, cfg.max_jump)
+        frame_colors = project(colors, steady, image.shape)
+        frame_coverage = project(coverage, steady, image.shape)
+        blend(image, frame_colors, frame_coverage, cfg.alpha)
 
     def _overlay_for(self, grid: GridOutput, solution: SolverOutput):
         """The flat canvas, redrawn only when something that affects it changes."""

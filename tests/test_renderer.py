@@ -115,3 +115,48 @@ def test_line_edges_are_not_darker_than_both_the_paper_and_the_line(make_input, 
     column = image[y - 14:y + 15, x]
     assert (column >= np.array(R.COLORS[0]) - 3).all()        # dark edges would fall below the line color
     assert (column[[0, -1]] == 255).all()
+
+
+# ----- lesson 5: smoothing over time -----
+
+SIZE = testbench.SIZE
+
+
+def moved(dx):
+    """frame -> grid homography of the sample paper shifted dx pixels to the right."""
+    return testbench.true_grid(0).homography @ np.array([[1, 0, -dx], [0, 1, 0], [0, 0, 1.0]])
+
+
+def smooth(smoother, dx, amount=0.5, max_jump=40.0):
+    smoother.smooth(moved(dx), SIZE, SIZE, amount, max_jump)
+    return smoother.corners - testbench.corners_at(0)
+
+
+def test_smoothing_averages_the_old_and_the_new_position():
+    s = R.PoseSmoother()
+    smooth(s, 0)
+    assert np.allclose(smooth(s, 10), [5, 0], atol=0.05)
+    assert s.gap == pytest.approx(5, abs=0.05)
+    assert np.allclose(smooth(s, 10), [7.5, 0], atol=0.05)
+
+
+def test_no_averaging_on_a_big_jump_or_when_smoothing_is_off():
+    s = R.PoseSmoother()
+    smooth(s, 0)
+    assert np.allclose(smooth(s, 60), [60, 0], atol=0.05)
+    assert np.allclose(smooth(s, 70, amount=0.0), [70, 0], atol=0.05)
+
+
+def test_smoothing_reduces_shaking():
+    rng, s, drawn, given = np.random.default_rng(0), R.PoseSmoother(), [], []
+    for _ in range(200):
+        given.append(rng.normal(0, 2))
+        drawn.append(smooth(s, given[-1])[0, 0])
+    assert np.std(drawn) < 0.7 * np.std(given)
+
+
+def test_old_position_is_forgotten_when_the_paper_is_lost(make_input):
+    stage = R.Renderer()
+    stage.run(make_input())
+    stage.run(make_input(homography=None))
+    assert stage._smoother.corners is None
