@@ -21,5 +21,5 @@ def denoise(gray: np.ndarray, method: str, ksize: int, **k_args) -> np.ndarray:
     elif method == 'bilateral':
         sigma_color = k_args.get("bilateral_sigma_color", 75)
         sigma_space = k_args.get("bilateral_sigma_space", 75)
-        result =  cv.bilateralFilter(result, ksize, sigma_color, sigma_space)
+        result =  cv.bilateralFilter(result, min(ksize, 9), sigma_color, sigma_space)   # diameter above 9 is too slow for 15 FPS
     return result   
