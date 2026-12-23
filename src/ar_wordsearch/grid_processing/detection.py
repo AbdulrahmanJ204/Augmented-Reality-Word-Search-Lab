@@ -76,9 +76,13 @@ def _ink_mask(
 
 
 def _best_axis_count(
-    profile: np.ndarray, min_cells: int, max_cells: int
+    profile: np.ndarray, min_cells: int, max_cells: int, span: float = 1.0
 ) -> tuple[int, float]:
-    """Infer cell count N in [min_cells, max_cells] and periodicity score (0..1) from a 1D ink profile."""
+    """Infer cell count N in [min_cells, max_cells] and periodicity score (0..1) from a 1D ink profile.
+
+    span: the profile is only this fraction of the whole grid side (the border was trimmed), so it
+    holds N * span periods, not N. Without it the count comes out too small (9 for a 10x10 grid).
+    """
     n_samples = len(profile)
     if n_samples < max_cells * 2:
         return min_cells, 0.0
@@ -95,11 +99,12 @@ def _best_axis_count(
 
     for n in range(min_cells, max_cells + 1):
         # Fundamental frequency correlation (phase-invariant via sin & cos)
-        c1 = float(np.mean(p * np.cos(n * t)))
-        s1 = float(np.mean(p * np.sin(n * t)))
+        f = n * span
+        c1 = float(np.mean(p * np.cos(f * t)))
+        s1 = float(np.mean(p * np.sin(f * t)))
         # 2nd harmonic sharpens narrow character peaks vs wide blobs
-        c2 = float(np.mean(p * np.cos(2 * n * t)))
-        s2 = float(np.mean(p * np.sin(2 * n * t)))
+        c2 = float(np.mean(p * np.cos(2 * f * t)))
+        s2 = float(np.mean(p * np.sin(2 * f * t)))
         score = float(np.hypot(c1, s1) + 0.35 * np.hypot(c2, s2))
         if score > best_score:
             best_score = score
@@ -122,8 +127,9 @@ def estimate_grid_size(
     if ink.size == 0:
         return min_cells, min_cells
 
-    rows, _ = _best_axis_count(ink.mean(axis=1), min_cells, max_cells)
-    cols, _ = _best_axis_count(ink.mean(axis=0), min_cells, max_cells)
+    span_y, span_x = ink.shape[0] / warped.shape[0], ink.shape[1] / warped.shape[1]
+    rows, _ = _best_axis_count(ink.mean(axis=1), min_cells, max_cells, span_y)
+    cols, _ = _best_axis_count(ink.mean(axis=0), min_cells, max_cells, span_x)
     return rows, cols
 
 
@@ -141,8 +147,9 @@ def grid_regularity(
     if ink.size == 0:
         return 0.0
 
-    _, row_reg = _best_axis_count(ink.mean(axis=1), min_cells, max_cells)
-    _, col_reg = _best_axis_count(ink.mean(axis=0), min_cells, max_cells)
+    span_y, span_x = ink.shape[0] / warped.shape[0], ink.shape[1] / warped.shape[1]
+    _, row_reg = _best_axis_count(ink.mean(axis=1), min_cells, max_cells, span_y)
+    _, col_reg = _best_axis_count(ink.mean(axis=0), min_cells, max_cells, span_x)
     return float(np.sqrt(row_reg * col_reg))
 
 
