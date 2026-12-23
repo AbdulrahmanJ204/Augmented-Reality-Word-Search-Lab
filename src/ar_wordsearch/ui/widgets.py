@@ -114,12 +114,21 @@ class ScrollFrame(ttk.Frame):
         self.bind_all("<MouseWheel>", self._on_wheel, add="+")
 
     def _on_wheel(self, event) -> None:
-        widget = self.winfo_containing(event.x_root, event.y_root)
-        while widget is not None:                     # scroll only if the pointer is inside this frame
-            if widget is self:
-                self._canvas.yview_scroll(-int(event.delta / 120), "units")
-                return
-            widget = widget.master
+        try:
+            widget = self.winfo_containing(event.x_root, event.y_root)
+        except (KeyError, tk.TclError):
+            # ttk Combobox popdown windows can disappear during mouse-wheel events.
+            return
+
+        try:
+            while widget is not None:
+                if widget is self:
+                    amount = -int(event.delta / 120)
+                    self._canvas.yview_scroll(amount, "units")
+                    return
+                widget = widget.master
+        except (KeyError, tk.TclError):
+            return
 
 
 def fmt(value) -> str:
