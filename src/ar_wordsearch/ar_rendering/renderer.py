@@ -91,8 +91,17 @@ def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int):
             continue
         start = tuple(int(v) for v in grid.cell_center_grid(match.cells[0]))
         end = tuple(int(v) for v in grid.cell_center_grid(match.cells[-1]))
-        cv2.line(colors, start, end, COLORS[i % len(COLORS)], thickness, cv2.LINE_AA)
-        cv2.line(coverage, start, end, 255, thickness, cv2.LINE_AA)
+        # cv2.line(colors, start, end, COLORS[i % len(COLORS)], thickness, cv2.LINE_AA)
+        # cv2.line(coverage, start, end, 255, thickness, cv2.LINE_AA)
+        points = np.array(
+            [grid.cell_center_grid(cell) for cell in match.cells],
+            dtype=np.int32,
+        )
+        cv2.polylines(
+            colors, [points], False, COLORS[i % len(COLORS)], thickness, cv2.LINE_AA
+        )
+        cv2.polylines(coverage, [points], False, 255, thickness, cv2.LINE_AA)
+
     return colors, coverage
 
 

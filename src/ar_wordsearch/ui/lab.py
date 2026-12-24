@@ -100,18 +100,34 @@ class Lab:
         main = split(root, "horizontal")
         main.grid(row=1, column=0, sticky="nsew", padx=8, pady=8)
         work = split(main, "vertical")
+        self.work_paned = work
         cameras = self._card(work, "Cameras", "SAGE")
         self._build_center(cameras).pack(fill="both", expand=True)
         work.add(cameras, minsize=260, stretch="always")
         results = self._card(work, "Results", "PEACH")
         self._build_bottom(results).pack(fill="both", expand=True)
-        work.add(results, minsize=120, height=250, stretch="never")
+        # Keep enough room for the Results controls (including the Words path buttons)
+        # on first launch. The sash is positioned after Tk has completed layout below.
+        work.add(results, minsize=205, height=250, stretch="never")
         main.add(work, minsize=600, stretch="always")
         main.add(self._build_inspector(main), minsize=320, width=390, stretch="never")
         self.status = tk.StringVar(value="Pick a source to begin.")
         ttk.Label(
             root, textvariable=self.status, style="Bar.Muted.TLabel", padding=(14, 6)
         ).grid(row=2, column=0, sticky="ew")
+        root.after(150, self._position_results_panel)
+
+    def _position_results_panel(self) -> None:
+        """Give the bottom Results pane a usable initial height."""
+        if not hasattr(self, "work_paned") or not self.work_paned.winfo_exists():
+            return
+        height = self.work_paned.winfo_height()
+        if height <= 0:
+            self.root.after(100, self._position_results_panel)
+            return
+        desired_results_height = 245
+        sash_y = max(260, height - desired_results_height)
+        self.work_paned.sash_place(0, 0, sash_y)
 
     def _build_topbar(self) -> None:
         bar = ttk.Frame(self.root, style="Bar.TFrame", padding=(12, 8))
@@ -342,7 +358,7 @@ class Lab:
         tabs = ttk.Frame(right, style="Panel.TFrame", padding=(10, 10, 10, 0))
         tabs.pack(fill="x")
         self.tab_var = tk.StringVar(value="Timing")
-        for text in ("Timing", "Metrics", "Settings"):
+        for text in ("Timing", "Metrics", "Settings", "Words"):
             ttk.Radiobutton(
                 tabs,
                 text=text,
@@ -376,6 +392,49 @@ class Lab:
             state="disabled",
         )
         self.metrics.pack(fill="both", expand=True)
+
+        frame = self.tab_frames["Words"] = ttk.Frame(right, style="Panel.TFrame")
+        self.word_matches: dict[str, object] = {}
+        self.word_selection: dict[str, str] = {}
+        # Keep the requested path visible until the engine publishes a result
+        # containing that selection. This prevents an older UI snapshot from
+        # immediately reverting the label after a button click.
+        self.pending_word_paths: dict[tuple[str, str], int] = {}
+        self._updating_words = False
+        self.word_tree = ttk.Treeview(
+            frame,
+            columns=("word", "status", "paths"),
+            show="headings",
+            selectmode="browse",
+            height=4,
+        )
+        self.word_tree.heading("word", text="Word", anchor="w")
+        self.word_tree.heading("status", text="Status", anchor="center")
+        self.word_tree.heading("paths", text="Paths", anchor="center")
+        self.word_tree.column("word", width=180, anchor="w", stretch=True)
+        self.word_tree.column("status", width=100, anchor="center", stretch=False)
+        self.word_tree.column("paths", width=65, anchor="center", stretch=False)
+        self.word_tree.pack(fill="both", expand=True, padx=10, pady=(8, 2))
+        self.word_tree.tag_configure("found", foreground=T.GOOD)
+        self.word_tree.tag_configure("uncertain", foreground=T.WARN)
+        self.word_tree.tag_configure("missing", foreground=T.MUTED)
+        self.word_tree.bind("<<TreeviewSelect>>", self._on_word_selected)
+        word_controls = ttk.Frame(frame, style="Panel.TFrame", padding=(10, 3, 10, 8))
+        word_controls.pack(fill="x")
+        self.word_path_label = ttk.Label(
+            word_controls, text="Select a word", style="Panel.Muted.TLabel"
+        )
+        self.word_path_label.pack(side="left", expand=True, anchor="w")
+        self.word_prev_btn = ttk.Button(
+            word_controls, text="Previous path", style="Ghost.TButton",
+            command=lambda: self._cycle_word_path(-1), state="disabled"
+        )
+        self.word_prev_btn.pack(side="right", padx=(4, 0))
+        self.word_next_btn = ttk.Button(
+            word_controls, text="Next path", style="Ghost.TButton",
+            command=lambda: self._cycle_word_path(1), state="disabled"
+        )
+        self.word_next_btn.pack(side="right")
 
         frame = self.tab_frames["Settings"] = ttk.Frame(right, style="Panel.TFrame")
         row = ttk.Frame(frame, style="Panel.TFrame", padding=(12, 8, 12, 4))
@@ -412,7 +471,7 @@ class Lab:
         colors = T.set_mode("light" if T.MODE == "dark" else "dark")
         T.apply(self.root)
         self._recolor(self.root, colors)
-        for tree in (self.timing_tree, self.settings_tree):
+        for tree in (self.timing_tree, self.settings_tree, self.word_tree):
             for tag, color in (
                 ("default", T.MUTED),
                 ("changed", T.TEXT),
@@ -507,6 +566,7 @@ class Lab:
         self._show_params()
         self._update_marks()
         self._update_badges()
+        self._refresh_words()
 
     def duplicate_slot(self) -> None:
         if len(self.slots) >= 6:
@@ -846,6 +906,7 @@ class Lab:
                 )
             per_slot[slot.name] = self._collect_views(slot, bundle, result, live)
         self.views_by_slot = per_slot
+        self._refresh_words()
         labels: list[str] = []
         for views in per_slot.values():
             labels += [label for label in views if label not in labels]
@@ -937,6 +998,105 @@ class Lab:
                 caption += f"   {result.note}"
             captions[slot.name] = caption
         self.viewer.show(images, captions)
+
+    def _solution_for_slot_result(self, result):
+        if result is None:
+            return None
+        if getattr(result, "solution", None) is not None:
+            return result.solution
+        solver = result.results.get("solver")
+        return solver.output if solver is not None else None
+
+    def _refresh_words(self) -> None:
+        """Refresh the Words tab from the currently selected pipeline's latest result."""
+        if not hasattr(self, "word_tree"):
+            return
+        bundle = self._last_bundle
+        result = bundle.slots.get(self.selected_slot) if bundle else None
+        solution = self._solution_for_slot_result(result)
+        matches = list(getattr(solution, "matches", []) or [])
+        previous_word = self.word_selection.get(self.selected_slot)
+        for match in matches:
+            key = (self.selected_slot, str(getattr(match, "word", "")))
+            pending = self.pending_word_paths.get(key)
+            if pending is not None and getattr(match, "selected_path", 0) == pending:
+                self.pending_word_paths.pop(key, None)
+        self.word_matches = {str(i): match for i, match in enumerate(matches)}
+
+        self._updating_words = True
+        try:
+            self.word_tree.delete(*self.word_tree.get_children())
+            selected_iid = None
+            for iid, match in self.word_matches.items():
+                paths = len(getattr(match, "paths", []) or [])
+                status = str(getattr(match, "status", "missing"))
+                word = str(getattr(match, "word", ""))
+                self.word_tree.insert(
+                    "", "end", iid=iid,
+                    values=(word, status.capitalize(), paths),
+                    tags=(status if status in ("found", "uncertain", "missing") else "missing",),
+                )
+                if word == previous_word and selected_iid is None:
+                    selected_iid = iid
+            if selected_iid is None and self.word_matches:
+                selected_iid = next(iter(self.word_matches))
+            if selected_iid is not None:
+                self.word_tree.selection_set(selected_iid)
+                self.word_tree.focus(selected_iid)
+        finally:
+            self._updating_words = False
+        self._update_word_controls()
+
+    def _selected_word_match(self):
+        selection = self.word_tree.selection() if hasattr(self, "word_tree") else ()
+        return self.word_matches.get(selection[0]) if selection else None
+
+    def _on_word_selected(self, event=None) -> None:
+        if self._updating_words:
+            return
+        match = self._selected_word_match()
+        if match is not None:
+            self.word_selection[self.selected_slot] = match.word
+        self._update_word_controls()
+
+    def _update_word_controls(self) -> None:
+        match = self._selected_word_match()
+        if match is None:
+            self.word_path_label.config(text="No solver results")
+            self.word_prev_btn.config(state="disabled")
+            self.word_next_btn.config(state="disabled")
+            return
+        paths = getattr(match, "paths", []) or []
+        count = len(paths)
+        key = (self.selected_slot, match.word)
+        index = self.pending_word_paths.get(
+            key, getattr(match, "selected_path", 0)
+        ) if count else 0
+        if count:
+            index = max(0, min(index, count - 1))
+            self.word_path_label.config(text=f"Path {index + 1} of {count}")
+        else:
+            self.word_path_label.config(text="No path available")
+        state = "normal" if count > 1 else "disabled"
+        self.word_prev_btn.config(state=state)
+        self.word_next_btn.config(state=state)
+
+    def _cycle_word_path(self, delta: int) -> None:
+        match = self._selected_word_match()
+        if match is None or len(getattr(match, "paths", []) or []) < 2:
+            return
+        count = len(match.paths)
+        key = (self.selected_slot, match.word)
+        current = self.pending_word_paths.get(
+            key, getattr(match, "selected_path", 0)
+        )
+        current = max(0, min(current, count - 1))
+        next_index = (current + delta) % count
+        self.pending_word_paths[key] = next_index
+        self.word_path_label.config(text=f"Path {next_index + 1} of {count}")
+        self.engine.post(
+            self.engine.select_path, self.selected_slot, match.word, next_index
+        )
 
     def _on_view(self, event=None) -> None:
         self.view_label = self.view_var.get()

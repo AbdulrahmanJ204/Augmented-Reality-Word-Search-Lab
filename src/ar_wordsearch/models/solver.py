@@ -15,7 +15,16 @@ class WordMatch:
     status: Literal[
         "found", "uncertain", "missing"
     ]  # "uncertain" = only found by tolerant search
-    cells: list[Cell] = field(default_factory=list)  # first letter -> last letter
+    paths: list[list[Cell]] = field(default_factory=list)
+    selected_path: int = 0
+
+    @property
+    def cells(self) -> list[Cell]:
+        if not self.paths:
+            return []
+        return self.paths[self.selected_path]
+    
+    # cells: list[Cell] = field(default_factory=list)  # first letter -> last letter
 
     @property
     def start(self) -> Cell | None:
