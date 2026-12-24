@@ -176,3 +176,28 @@ def mean_shift_mask(flat: np.ndarray, position: float = 8, color: float = 24,
     small = cv2.resize(flat, (width // 2, height // 2), interpolation=cv2.INTER_AREA)
     small = cv2.pyrMeanShiftFiltering(small, position, color)
     return color_mask(cv2.resize(small, (width, height), interpolation=cv2.INTER_LINEAR), limit, blur)
+
+
+class BackgroundModel:
+    """MOG2 learns how each pixel of the flat grid normally looks. What does not fit is covered.
+
+    It needs about 5 frames without a hand first (before that it takes skin for a shadow), and it
+    keeps learning, so a hand that stays still slowly becomes background.
+    """
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self) -> None:
+        self._model = None
+
+    def mask(self, flat: np.ndarray, history: int = 200, variance: float = 16,
+             ignore_shadows: bool = True) -> np.ndarray:
+        first = self._model is None
+        if first:
+            self._model = cv2.createBackgroundSubtractorMOG2()
+        self._model.setHistory(history)
+        self._model.setVarThreshold(variance)
+        self._model.setDetectShadows(ignore_shadows)
+        found = self._model.apply(flat)     # 255 = new, 127 = shadow
+        return np.zeros_like(found) if first else above(found, 200)     # nothing is known in the first frame

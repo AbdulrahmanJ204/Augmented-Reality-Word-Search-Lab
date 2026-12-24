@@ -12,7 +12,7 @@ COLORS = [(60, 76, 231), (219, 134, 46), (96, 174, 39), (18, 156, 243), (173, 68
           (133, 160, 22), (153, 67, 232), (45, 110, 143), (160, 80, 40), (30, 120, 120)]
 WHITE = (255, 255, 255)
 OCCLUSION_METHODS = ["color", "cells", "difference", "cells + difference", "skin", "otsu", "hysteresis",
-                     "p-tile", "adaptive", "k-means", "mean shift"]
+                     "p-tile", "adaptive", "k-means", "mean shift", "mog2"]
 
 
 @dataclass
@@ -65,6 +65,11 @@ class RenderConfig:
                                      help="How far (px) similar pixels are searched. Uses color_limit too")
     mean_shift_color: int = param(24, group="Occlusion: mean shift", minimum=4, maximum=60,
                                   help="How different colors may be and still join one region")
+    mog2_history: int = param(200, group="Occlusion: mog2", minimum=10, maximum=1000, step=10,
+                              help="Frames it learns from. Lower = a still hand is forgotten sooner")
+    mog2_variance: int = param(16, group="Occlusion: mog2", minimum=2, maximum=100,
+                               help="Higher = less sensitive")
+    mog2_ignore_shadows: bool = param(True, group="Occlusion: mog2", help="Keep drawing in a shadow")
 
 
 def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int):
@@ -184,6 +189,7 @@ class Renderer(Stage[RenderInput, RenderOutput]):
 
     def reset(self) -> None:
         self._smoother = PoseSmoother()
+        self._background = occlusion.BackgroundModel()
         self._overlay_key = None
         self._overlay = None
 
@@ -193,6 +199,7 @@ class Renderer(Stage[RenderInput, RenderOutput]):
 
         if inp.homography is None:  # no paper: forget the old position
             self._smoother.reset()
+            self._background.reset()
         elif inp.grid is not None and inp.solution is not None:
             covered = self._draw_words(image, inp)
             if ctx.debug:
@@ -230,6 +237,8 @@ class Renderer(Stage[RenderInput, RenderOutput]):
     def _covered_mask(self, inp: RenderInput) -> np.ndarray:
         """Where something covers the paper (grid coordinates, 255 = covered), by the chosen method."""
         cfg, grid = self.config, inp.grid
+        if cfg.occlusion_method != "mog2":
+            self._background.reset()    # do not keep an old model for later
         if cfg.occlusion_method == "cells":
             gray = cv2.cvtColor(inp.frame.image, cv2.COLOR_BGR2GRAY)
             return occlusion.occlusion_mask(grid.warped, gray, inp.homography, grid.cell_size,
@@ -260,6 +269,8 @@ class Renderer(Stage[RenderInput, RenderOutput]):
             case "mean shift":
                 mask = occlusion.mean_shift_mask(flat, cfg.mean_shift_position, cfg.mean_shift_color,
                                                  cfg.color_limit, cfg.color_blur)
+            case "mog2":
+                mask = self._background.mask(flat, cfg.mog2_history, cfg.mog2_variance, cfg.mog2_ignore_shadows)
             case unknown:
                 raise ValueError(f"Unknown occlusion_method {unknown!r}")
         return occlusion.clean_mask(mask, cfg.clean_open, cfg.clean_close)

@@ -186,3 +186,13 @@ def test_mean_shift_finds_the_hand_and_nothing_on_a_clean_grid(hand):
     found, wrong = score(occlusion.mean_shift_mask(hand.flat), hand)
     assert found > 0.95 and wrong < 0.03
     assert not occlusion.mean_shift_mask(hand.clean).any()
+
+
+def test_mog2_learns_the_paper_and_then_sees_the_hand(hand):
+    model = occlusion.BackgroundModel()
+    for _ in range(20):
+        assert not model.mask(hand.clean).any()
+    found, wrong = score(model.mask(hand.flat), hand)
+    assert found > 0.9 and wrong < 0.05
+    model.reset()
+    assert not model.mask(hand.flat).any()      # it starts again from nothing
