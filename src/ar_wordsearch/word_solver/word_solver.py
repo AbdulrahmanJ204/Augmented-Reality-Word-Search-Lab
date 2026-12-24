@@ -85,7 +85,7 @@ class WordSolver(Stage[SolverInput, SolverOutput]):
                     if path and all(
                         cells[y][x].letter == ch for (y, x), ch in zip(path, word)
                     ):
-                        return WordMatch(word, "found", path)
+                        return WordMatch(word, "found", [path])
         return WordMatch(word, "missing")
 
     def _tolerant(self, word, cells, rows, cols) -> WordMatch:
@@ -117,4 +117,4 @@ class WordSolver(Stage[SolverInput, SolverOutput]):
                         best_path, best_cost = path, cost
         if best_path is None:
             return WordMatch(word, "missing")
-        return WordMatch(word, "uncertain", best_path)
+        return WordMatch(word, "uncertain", [best_path])
