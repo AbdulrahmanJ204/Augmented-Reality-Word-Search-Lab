@@ -12,7 +12,7 @@ COLORS = [(60, 76, 231), (219, 134, 46), (96, 174, 39), (18, 156, 243), (173, 68
           (133, 160, 22), (153, 67, 232), (45, 110, 143), (160, 80, 40), (30, 120, 120)]
 WHITE = (255, 255, 255)
 OCCLUSION_METHODS = ["color", "cells", "difference", "cells + difference", "skin", "otsu", "hysteresis",
-                     "p-tile"]
+                     "p-tile", "adaptive"]
 
 
 @dataclass
@@ -54,6 +54,10 @@ class RenderConfig:
                                  help="Color distance that starts a covered region")
     p_tile_percent: int = param(20, group="Occlusion: p-tile", minimum=1, maximum=80,
                                 help="How much of the grid the hand is expected to cover (%)")
+    adaptive_block: int = param(101, group="Occlusion: adaptive", minimum=3, maximum=301, step=2,
+                                help="Size of the surroundings (px, odd)")
+    adaptive_c: int = param(10, group="Occlusion: adaptive", minimum=-10, maximum=60,
+                            help="A pixel darker than its surroundings by more than this is covered")
 
 
 def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int):
@@ -242,6 +246,8 @@ class Renderer(Stage[RenderInput, RenderOutput]):
                 mask = occlusion.hysteresis_mask(flat, cfg.hysteresis_low, cfg.hysteresis_high, cfg.color_blur)
             case "p-tile":
                 mask = occlusion.p_tile_mask(flat, cfg.p_tile_percent, cfg.color_blur)
+            case "adaptive":
+                mask = occlusion.adaptive_mask(now, cfg.adaptive_block, cfg.adaptive_c)
             case unknown:
                 raise ValueError(f"Unknown occlusion_method {unknown!r}")
         return occlusion.clean_mask(mask, cfg.clean_open, cfg.clean_close)

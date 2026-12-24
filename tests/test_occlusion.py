@@ -166,3 +166,11 @@ def test_p_tile_hides_about_the_given_part_of_the_grid():
         flat[:, column, 0] = 200 - column       # more and more yellow to the right
     for percent in (10, 30):
         assert occlusion.p_tile_mask(flat, percent, 0).mean() / 255 == pytest.approx(percent / 100, abs=0.04)
+
+
+def test_adaptive_finds_what_is_darker_than_its_surroundings():
+    now = np.tile(np.linspace(120, 220, 300).astype(np.uint8), (300, 1))     # uneven light is not a hand
+    assert not occlusion.adaptive_mask(now).any()
+    now[140:160, 140:160] -= 60
+    mask = occlusion.adaptive_mask(now, 100, 10)      # an even size is accepted too
+    assert mask[142:158, 142:158].all() and not mask[:100].any()

@@ -141,3 +141,8 @@ def p_tile_mask(flat: np.ndarray, percent: float = 20, blur: int = 5) -> np.ndar
     """The `percent` % of the grid whose color is farthest from the paper, whatever the size of the hand."""
     distance = paper_distance(flat, blur)
     return above(distance, float(np.percentile(distance, 100 - percent)))
+
+
+def adaptive_mask(now: np.ndarray, block: int = 101, c: float = 10) -> np.ndarray:
+    """Pixels darker than the mean of their surroundings minus c. Finds edges and letters more than a hand."""
+    return cv2.adaptiveThreshold(now, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, block | 1, c)
