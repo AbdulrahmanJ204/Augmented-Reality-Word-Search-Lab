@@ -5,12 +5,13 @@ import numpy as np
 
 from ar_wordsearch.core import Stage, StageContext, StageResult, param, register
 from ar_wordsearch.models import GridOutput, RenderInput, RenderOutput, SolverOutput
-from ar_wordsearch.utils.occlusion import occlusion_mask
+from ar_wordsearch.utils import occlusion
 
 # BGR, one color per word (the puzzle has at most 10 words)
 COLORS = [(60, 76, 231), (219, 134, 46), (96, 174, 39), (18, 156, 243), (173, 68, 142),
           (133, 160, 22), (153, 67, 232), (45, 110, 143), (160, 80, 40), (30, 120, 120)]
 WHITE = (255, 255, 255)
+OCCLUSION_METHODS = ["cells"]
 
 
 @dataclass
@@ -22,7 +23,9 @@ class RenderConfig:
     max_jump: float = param(40.0, group="Drawing", minimum=5.0, maximum=200.0, step=5.0,
                             help="A corner that moves more than this (px) is not smoothed")
     hide_covered: bool = param(True, group="Occlusion", help="Do not draw over a hand or pen")
-    occlusion_threshold: float = param(0.5, group="Occlusion", minimum=0.1, maximum=0.9, step=0.05,
+    occlusion_method: str = param("cells", group="Occlusion", choices=OCCLUSION_METHODS,
+                                  help="How the covered part is found")
+    occlusion_threshold: float = param(0.5, group="Occlusion: cells", minimum=0.1, maximum=0.9, step=0.05,
                                        help="A cell scoring below this is covered")
 
 
@@ -131,7 +134,7 @@ class Renderer(Stage[RenderInput, RenderOutput]):
     word through its cell centers with round ends (redrawn only when the solution changes);
     projected onto the frame with the inverse homography, with the pose smoothed over time.
     Status bar: found words in their colors, missing words in another color, state, FPS.
-    Does not draw over cells covered by a hand or pen.
+    Does not draw over what a hand or pen covers, found by `occlusion_method`.
     """
     role = "render"
     name = "default"
@@ -157,9 +160,8 @@ class Renderer(Stage[RenderInput, RenderOutput]):
             if ctx.debug:
                 metrics["smoothing_gap_px"] = self._smoother.gap
                 if covered is not None:
-                    debug_images["covered cells"] = covered
-                    size = inp.grid.cell_size
-                    metrics["covered_cells"] = float(np.count_nonzero(covered[::size, ::size]))
+                    debug_images["covered"] = covered
+                    metrics["covered_percent"] = 100.0 * cv2.countNonZero(covered) / covered.size
 
         if self.config.mirror:  # before the status bar, so its text stays readable
             image = cv2.flip(image, 1)
@@ -178,9 +180,7 @@ class Renderer(Stage[RenderInput, RenderOutput]):
 
         covered = None
         if cfg.hide_covered and grid.warped is not None:
-            gray = cv2.cvtColor(inp.frame.image, cv2.COLOR_BGR2GRAY)
-            covered = occlusion_mask(grid.warped, gray, inp.homography, grid.cell_size,
-                                     cfg.occlusion_threshold)
+            covered = self._covered_mask(inp)
             # the UNsmoothed homography: the hand is where the camera sees it now
             hidden = project(covered, inp.homography, image.shape) > 0
             frame_colors[hidden] = 0
@@ -188,6 +188,13 @@ class Renderer(Stage[RenderInput, RenderOutput]):
 
         blend(image, frame_colors, frame_coverage, cfg.alpha)
         return covered
+
+    def _covered_mask(self, inp: RenderInput) -> np.ndarray:
+        """Where something covers the paper (grid coordinates, 255 = covered), by the chosen method."""
+        cfg, grid = self.config, inp.grid
+        gray = cv2.cvtColor(inp.frame.image, cv2.COLOR_BGR2GRAY)
+        return occlusion.occlusion_mask(grid.warped, gray, inp.homography, grid.cell_size,
+                                        cfg.occlusion_threshold)
 
     def _overlay_for(self, grid: GridOutput, solution: SolverOutput):
         """The flat canvas, redrawn only when something that affects it changes."""

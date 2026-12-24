@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 
 from ar_wordsearch import testbench
+from ar_wordsearch.ar_rendering import demo
 from ar_wordsearch.ar_rendering import renderer as R
 from ar_wordsearch.ar_rendering.measure import renderer_alone, reprojection_error
 from ar_wordsearch.core import StageContext
@@ -194,11 +195,30 @@ def test_line_stops_at_a_covered_cell_and_continues_elsewhere(make_input, grid):
     assert not changed[y - 8:y + 9, x - 8:x + 9].any()
     x2, y2 = (int(v) for v in grid.cell_center_frame((0, 5)))
     assert changed[y2 - 8:y2 + 9, x2 - 8:x2 + 9].any()
-    assert result.metrics["covered_cells"] >= 1
+    assert result.metrics["covered_percent"] > 0.5
 
     stage.config.hide_covered = False
     changed = (stage.run(inp).output.image != inp.frame.image).any(axis=2)
     assert changed[y - 5:y + 6, x - 5:x + 6].all()
+
+
+@pytest.fixture(scope="module")
+def hand_frames():
+    """10 frames without the hand (some methods learn from them), then one with it."""
+    scene = demo.Scene("hand")
+    return [scene.input(i) for i in (*range(10), 45)]
+
+
+@pytest.mark.parametrize("method", R.OCCLUSION_METHODS)
+def test_every_occlusion_method_runs_from_the_renderer(method, hand_frames):
+    stage = R.Renderer()
+    stage.config.occlusion_method = method
+    for inp in hand_frames:
+        result = stage.run(inp, StageContext(debug=True))
+    covered = result.debug_images["covered"]
+    assert covered.shape == inp.grid.warped.shape and covered.dtype == np.uint8
+    assert set(np.unique(covered)) <= {0, 255}
+    assert 5 < result.metrics["covered_percent"] < 60
 
 
 # ----- status bar and mirror -----
