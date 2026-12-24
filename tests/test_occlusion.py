@@ -174,3 +174,9 @@ def test_adaptive_finds_what_is_darker_than_its_surroundings():
     now[140:160, 140:160] -= 60
     mask = occlusion.adaptive_mask(now, 100, 10)      # an even size is accepted too
     assert mask[142:158, 142:158].all() and not mask[:100].any()
+
+
+def test_k_means_finds_the_hand_and_nothing_on_a_clean_grid(hand):
+    found, wrong = score(occlusion.k_means_mask(hand.flat), hand)
+    assert found > 0.9 and wrong < 0.03
+    assert not occlusion.k_means_mask(hand.clean).any()

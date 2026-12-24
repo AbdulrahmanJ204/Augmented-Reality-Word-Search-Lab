@@ -146,3 +146,21 @@ def p_tile_mask(flat: np.ndarray, percent: float = 20, blur: int = 5) -> np.ndar
 def adaptive_mask(now: np.ndarray, block: int = 101, c: float = 10) -> np.ndarray:
     """Pixels darker than the mean of their surroundings minus c. Finds edges and letters more than a hand."""
     return cv2.adaptiveThreshold(now, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, block | 1, c)
+
+
+def k_means_mask(flat: np.ndarray, clusters: int = 4, limit: float = 14, blur: int = 5) -> np.ndarray:
+    """Group the colors into clusters; the clusters whose color is far from the paper are the hand. Slow.
+
+    Clustering is unsupervised learning in the lecture: ask before using it in the delivered app.
+    """
+    ycrcb = to_ycrcb(flat, blur)
+    paper = paper_color(ycrcb)
+    cv2.setRNGSeed(0)       # the same picture always gives the same clusters
+    sample = np.float32(ycrcb[::4, ::4].reshape(-1, 3))     # 1 pixel of 16 is enough to find the centers
+    stop = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 10, 1.0)
+    _, _, centers = cv2.kmeans(sample, clusters, None, stop, 2, cv2.KMEANS_PP_CENTERS)
+    squared = [cv2.transform(cv2.absdiff(ycrcb, (*map(float, center), 0.0)).astype(np.float32) ** 2, np.ones((1, 3)))
+               for center in centers]
+    nearest = np.argmin(np.dstack(squared), axis=2)
+    is_hand = np.abs(centers[:, 1:] - paper[1:]).max(axis=1) > limit
+    return np.where(is_hand[nearest], 255, 0).astype(np.uint8)

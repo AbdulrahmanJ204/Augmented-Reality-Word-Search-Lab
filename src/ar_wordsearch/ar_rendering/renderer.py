@@ -12,7 +12,7 @@ COLORS = [(60, 76, 231), (219, 134, 46), (96, 174, 39), (18, 156, 243), (173, 68
           (133, 160, 22), (153, 67, 232), (45, 110, 143), (160, 80, 40), (30, 120, 120)]
 WHITE = (255, 255, 255)
 OCCLUSION_METHODS = ["color", "cells", "difference", "cells + difference", "skin", "otsu", "hysteresis",
-                     "p-tile", "adaptive"]
+                     "p-tile", "adaptive", "k-means"]
 
 
 @dataclass
@@ -33,7 +33,8 @@ class RenderConfig:
     color_blur: int = param(5, group="Occlusion", minimum=0, maximum=21, step=1,
                             help="Blur before comparing colors with the paper. 0 = off")
     color_limit: int = param(14, group="Occlusion: color", minimum=2, maximum=60,
-                             help="A pixel whose color is farther than this from the paper is covered")
+                             help="A pixel whose color is farther than this from the paper is covered. "
+                                  "Also used by k-means")
     occlusion_threshold: float = param(0.5, group="Occlusion: cells", minimum=0.1, maximum=0.9, step=0.05,
                                        help="A cell scoring below this is covered")
     difference_limit: int = param(40, group="Occlusion: difference", minimum=5, maximum=150,
@@ -58,6 +59,8 @@ class RenderConfig:
                                 help="Size of the surroundings (px, odd)")
     adaptive_c: int = param(10, group="Occlusion: adaptive", minimum=-10, maximum=60,
                             help="A pixel darker than its surroundings by more than this is covered")
+    k_means_clusters: int = param(4, group="Occlusion: k-means", minimum=2, maximum=8,
+                                  help="Number of colors. A cluster farther than color_limit from the paper is covered")
 
 
 def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int):
@@ -248,6 +251,8 @@ class Renderer(Stage[RenderInput, RenderOutput]):
                 mask = occlusion.p_tile_mask(flat, cfg.p_tile_percent, cfg.color_blur)
             case "adaptive":
                 mask = occlusion.adaptive_mask(now, cfg.adaptive_block, cfg.adaptive_c)
+            case "k-means":
+                mask = occlusion.k_means_mask(flat, cfg.k_means_clusters, cfg.color_limit, cfg.color_blur)
             case unknown:
                 raise ValueError(f"Unknown occlusion_method {unknown!r}")
         return occlusion.clean_mask(mask, cfg.clean_open, cfg.clean_close)
