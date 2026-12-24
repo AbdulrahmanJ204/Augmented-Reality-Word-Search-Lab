@@ -180,3 +180,9 @@ def test_k_means_finds_the_hand_and_nothing_on_a_clean_grid(hand):
     found, wrong = score(occlusion.k_means_mask(hand.flat), hand)
     assert found > 0.9 and wrong < 0.03
     assert not occlusion.k_means_mask(hand.clean).any()
+
+
+def test_mean_shift_finds_the_hand_and_nothing_on_a_clean_grid(hand):
+    found, wrong = score(occlusion.mean_shift_mask(hand.flat), hand)
+    assert found > 0.95 and wrong < 0.03
+    assert not occlusion.mean_shift_mask(hand.clean).any()

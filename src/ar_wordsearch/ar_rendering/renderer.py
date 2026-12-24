@@ -12,7 +12,7 @@ COLORS = [(60, 76, 231), (219, 134, 46), (96, 174, 39), (18, 156, 243), (173, 68
           (133, 160, 22), (153, 67, 232), (45, 110, 143), (160, 80, 40), (30, 120, 120)]
 WHITE = (255, 255, 255)
 OCCLUSION_METHODS = ["color", "cells", "difference", "cells + difference", "skin", "otsu", "hysteresis",
-                     "p-tile", "adaptive", "k-means"]
+                     "p-tile", "adaptive", "k-means", "mean shift"]
 
 
 @dataclass
@@ -34,7 +34,7 @@ class RenderConfig:
                             help="Blur before comparing colors with the paper. 0 = off")
     color_limit: int = param(14, group="Occlusion: color", minimum=2, maximum=60,
                              help="A pixel whose color is farther than this from the paper is covered. "
-                                  "Also used by k-means")
+                                  "Also used by k-means and mean shift")
     occlusion_threshold: float = param(0.5, group="Occlusion: cells", minimum=0.1, maximum=0.9, step=0.05,
                                        help="A cell scoring below this is covered")
     difference_limit: int = param(40, group="Occlusion: difference", minimum=5, maximum=150,
@@ -61,6 +61,10 @@ class RenderConfig:
                             help="A pixel darker than its surroundings by more than this is covered")
     k_means_clusters: int = param(4, group="Occlusion: k-means", minimum=2, maximum=8,
                                   help="Number of colors. A cluster farther than color_limit from the paper is covered")
+    mean_shift_position: int = param(8, group="Occlusion: mean shift", minimum=2, maximum=20,
+                                     help="How far (px) similar pixels are searched. Uses color_limit too")
+    mean_shift_color: int = param(24, group="Occlusion: mean shift", minimum=4, maximum=60,
+                                  help="How different colors may be and still join one region")
 
 
 def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int):
@@ -253,6 +257,9 @@ class Renderer(Stage[RenderInput, RenderOutput]):
                 mask = occlusion.adaptive_mask(now, cfg.adaptive_block, cfg.adaptive_c)
             case "k-means":
                 mask = occlusion.k_means_mask(flat, cfg.k_means_clusters, cfg.color_limit, cfg.color_blur)
+            case "mean shift":
+                mask = occlusion.mean_shift_mask(flat, cfg.mean_shift_position, cfg.mean_shift_color,
+                                                 cfg.color_limit, cfg.color_blur)
             case unknown:
                 raise ValueError(f"Unknown occlusion_method {unknown!r}")
         return occlusion.clean_mask(mask, cfg.clean_open, cfg.clean_close)

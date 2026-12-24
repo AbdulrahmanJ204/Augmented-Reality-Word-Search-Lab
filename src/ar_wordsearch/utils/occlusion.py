@@ -164,3 +164,15 @@ def k_means_mask(flat: np.ndarray, clusters: int = 4, limit: float = 14, blur: i
     nearest = np.argmin(np.dstack(squared), axis=2)
     is_hand = np.abs(centers[:, 1:] - paper[1:]).max(axis=1) > limit
     return np.where(is_hand[nearest], 255, 0).astype(np.uint8)
+
+
+def mean_shift_mask(flat: np.ndarray, position: float = 8, color: float = 24,
+                    limit: float = 14, blur: int = 5) -> np.ndarray:
+    """Mean shift gives each region one color, then the color distance as in color_mask. Very slow.
+
+    Runs on a half-size picture: `position` is in its pixels.
+    """
+    height, width = flat.shape[:2]
+    small = cv2.resize(flat, (width // 2, height // 2), interpolation=cv2.INTER_AREA)
+    small = cv2.pyrMeanShiftFiltering(small, position, color)
+    return color_mask(cv2.resize(small, (width, height), interpolation=cv2.INTER_LINEAR), limit, blur)
