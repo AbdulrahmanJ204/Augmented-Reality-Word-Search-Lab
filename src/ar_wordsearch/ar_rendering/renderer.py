@@ -11,7 +11,7 @@ from ar_wordsearch.utils import occlusion
 COLORS = [(60, 76, 231), (219, 134, 46), (96, 174, 39), (18, 156, 243), (173, 68, 142),
           (133, 160, 22), (153, 67, 232), (45, 110, 143), (160, 80, 40), (30, 120, 120)]
 WHITE = (255, 255, 255)
-OCCLUSION_METHODS = ["color", "cells", "difference", "cells + difference", "skin", "otsu"]
+OCCLUSION_METHODS = ["color", "cells", "difference", "cells + difference", "skin", "otsu", "hysteresis"]
 
 
 @dataclass
@@ -47,6 +47,10 @@ class RenderConfig:
     skin_cb_max: int = param(127, group="Occlusion: skin", minimum=0, maximum=255)
     otsu_minimum: int = param(10, group="Occlusion: otsu", minimum=0, maximum=60,
                               help="Never use a lower threshold than this. 0 = plain Otsu")
+    hysteresis_low: int = param(9, group="Occlusion: hysteresis", minimum=1, maximum=60,
+                                help="Color distance that continues a covered region")
+    hysteresis_high: int = param(18, group="Occlusion: hysteresis", minimum=1, maximum=60,
+                                 help="Color distance that starts a covered region")
 
 
 def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int):
@@ -231,6 +235,8 @@ class Renderer(Stage[RenderInput, RenderOutput]):
                 mask = occlusion.skin_mask(flat, cfg.skin_cr_min, cfg.skin_cr_max, cfg.skin_cb_min, cfg.skin_cb_max)
             case "otsu":
                 mask = occlusion.otsu_mask(flat, cfg.otsu_minimum, cfg.color_blur)
+            case "hysteresis":
+                mask = occlusion.hysteresis_mask(flat, cfg.hysteresis_low, cfg.hysteresis_high, cfg.color_blur)
             case unknown:
                 raise ValueError(f"Unknown occlusion_method {unknown!r}")
         return occlusion.clean_mask(mask, cfg.clean_open, cfg.clean_close)

@@ -145,3 +145,16 @@ def test_otsu_finds_the_hand_and_needs_its_minimum_when_there_is_none(hand):
     tinted[:, :240, 0] = np.clip(tinted[:, :240, 0] * 0.96, 0, 255)     # a slightly yellow half, as real paper has
     assert occlusion.otsu_mask(tinted, minimum=0).mean() > 255 * 0.2
     assert not occlusion.otsu_mask(tinted, minimum=10).any()
+
+
+def test_hysteresis_keeps_a_weak_region_only_next_to_a_strong_one(hand):
+    found, wrong = score(occlusion.hysteresis_mask(hand.flat), hand)
+    assert found > 0.95 and wrong < 0.03
+    flat = np.full((200, 200, 3), 200, np.uint8)
+    weak, strong = (182, 200, 205), (125, 160, 215)
+    flat[20:60, 20:60], flat[120:160, 20:60], flat[120:160, 60:100] = weak, weak, strong
+    distance = occlusion.paper_distance(flat, 0)
+    assert 9 < distance[40, 40] <= 18 < distance[140, 80]
+    mask = occlusion.hysteresis_mask(flat, 9, 18, 0)
+    assert not mask[20:60, 20:60].any()
+    assert mask[120:160, 20:100].all()

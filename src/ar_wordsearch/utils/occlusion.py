@@ -125,3 +125,13 @@ def otsu_mask(flat: np.ndarray, minimum: float = 10, blur: int = 5) -> np.ndarra
     distance = paper_distance(flat, blur)
     limit, _ = cv2.threshold(distance, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     return above(distance, max(limit, minimum))
+
+
+def hysteresis_mask(flat: np.ndarray, low: float = 9, high: float = 18, blur: int = 5) -> np.ndarray:
+    """Color distance with two thresholds: a region above `low` counts only if some pixel in it is above `high`."""
+    distance = paper_distance(flat, blur)
+    count, labels = cv2.connectedComponents(above(distance, low))
+    keep = np.zeros(count, np.uint8)
+    keep[np.unique(labels[distance > high])] = 255
+    keep[0] = 0     # label 0 is everything below `low`
+    return keep[labels]
