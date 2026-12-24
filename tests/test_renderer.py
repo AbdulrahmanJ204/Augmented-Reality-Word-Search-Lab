@@ -107,6 +107,25 @@ def test_blend_follows_the_formula_inside_a_line(alpha):
     assert (image[0, 1] == 200).all()       # no line here: unchanged
 
 
+def test_blend_changes_every_line_pixel_and_only_those():
+    rng = np.random.default_rng(0)
+    before = rng.integers(0, 256, (60, 80, 3), np.uint8)
+    coverage = np.zeros((60, 80), np.uint8)
+    coverage[10:20, 5:30], coverage[40:59, 50:80] = 255, 128      # two separate parts, one at the picture's edge
+    colors = np.uint8(np.full((60, 80, 3), (60, 76, 231)) * (coverage[..., None] / 255.0))
+    image = before.copy()
+    R.blend(image, colors, coverage, 0.5)
+    weight = 0.5 * coverage[..., None] / 255.0
+    assert np.abs(image - (before * (1 - weight) + colors * 0.5)).max() <= 1
+    assert np.array_equal(image[coverage == 0], before[coverage == 0])
+
+
+def test_blend_without_any_line_changes_nothing():
+    image = np.full((20, 20, 3), 90, np.uint8)
+    R.blend(image, np.zeros((20, 20, 3), np.uint8), np.zeros((20, 20), np.uint8), 0.5)
+    assert (image == 90).all()
+
+
 def test_line_edges_are_not_darker_than_both_the_paper_and_the_line(make_input, grid):
     white = Frame(np.full((720, 1280, 3), 255, np.uint8), 0, 0.0)
     stage = R.Renderer()

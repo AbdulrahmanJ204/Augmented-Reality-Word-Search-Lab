@@ -76,11 +76,14 @@ def project(image: np.ndarray, homography: np.ndarray, frame_shape) -> np.ndarra
 
 def blend(image: np.ndarray, colors: np.ndarray, coverage: np.ndarray, alpha: float) -> None:
     """Mix the lines into the picture, in place. Only pixels under a line change."""
-    mask = coverage > 0
-    weight = alpha * coverage[mask][:, None] / 255.0
+    x, y, width, height = cv2.boundingRect(coverage)  # look only at the part that has lines (faster)
+    area = (slice(y, y + height), slice(x, x + width))
+    image, colors, coverage = image[area], colors[area], coverage[area]  # views: `image` still changes in place
+    at = np.nonzero(coverage)
+    weight = alpha * coverage[at][:, None] / 255.0
     # `colors` was drawn on black, so its edge pixels are already scaled by the coverage
-    mixed = image[mask] * (1 - weight) + colors[mask] * alpha
-    image[mask] = np.clip(mixed, 0, 255).astype(np.uint8)
+    mixed = image[at] * (1 - weight) + colors[at] * alpha
+    image[at] = np.clip(mixed, 0, 255).astype(np.uint8)
 
 
 def draw_status_bar(image: np.ndarray, solution: SolverOutput | None, state: str, fps: float) -> None:
