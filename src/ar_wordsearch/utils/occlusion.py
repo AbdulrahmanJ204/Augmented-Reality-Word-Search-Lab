@@ -201,3 +201,25 @@ class BackgroundModel:
         self._model.setDetectShadows(ignore_shadows)
         found = self._model.apply(flat)     # 255 = new, 127 = shadow
         return np.zeros_like(found) if first else above(found, 200)     # nothing is known in the first frame
+
+
+def grabcut_mask(reference: np.ndarray, now: np.ndarray, flat: np.ndarray, cell_size: int,
+                 iterations: int = 2, threshold: float = 0.75, margin: int = 25) -> np.ndarray:
+    """occlusion_mask says roughly where the hand is; GrabCut (graph cut) finds its border by color. Slow.
+
+    Runs on a picture 1/3 the size: `margin` is in its pixels.
+    """
+    rough = occlusion_mask(reference, now, np.eye(3), cell_size, threshold)
+    if not rough.any() or rough.all():
+        return rough
+    height, width = reference.shape
+    size = (width // 3, height // 3)
+    small = cv2.resize(flat, size, interpolation=cv2.INTER_AREA)
+    seed = cv2.resize(rough, size, interpolation=cv2.INTER_NEAREST) > 0
+    around = cv2.dilate(seed.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (margin | 1, margin | 1)))
+    labels = np.where(around > 0, cv2.GC_PR_BGD, cv2.GC_BGD).astype(np.uint8)
+    labels[seed] = cv2.GC_PR_FGD
+    cv2.setRNGSeed(0)
+    cv2.grabCut(small, labels, None, np.zeros((1, 65)), np.zeros((1, 65)), iterations, cv2.GC_INIT_WITH_MASK)
+    hand = np.where((labels == cv2.GC_FGD) | (labels == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
+    return cv2.resize(hand, (width, height), interpolation=cv2.INTER_NEAREST)

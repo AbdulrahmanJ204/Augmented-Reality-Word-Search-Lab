@@ -196,3 +196,11 @@ def test_mog2_learns_the_paper_and_then_sees_the_hand(hand):
     assert found > 0.9 and wrong < 0.05
     model.reset()
     assert not model.mask(hand.flat).any()      # it starts again from nothing
+
+
+def test_grabcut_finds_the_hand_and_nothing_on_a_clean_grid(hand):
+    now = cv2.cvtColor(hand.flat, cv2.COLOR_BGR2GRAY)
+    found, wrong = score(occlusion.grabcut_mask(hand.reference, now, hand.flat, CELL), hand)
+    assert found > 0.9 and wrong < 0.05
+    clean = cv2.cvtColor(hand.clean, cv2.COLOR_BGR2GRAY)
+    assert not occlusion.grabcut_mask(hand.reference, clean, hand.clean, CELL).any()

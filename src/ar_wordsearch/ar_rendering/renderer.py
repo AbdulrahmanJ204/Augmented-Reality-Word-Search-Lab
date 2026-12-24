@@ -12,7 +12,7 @@ COLORS = [(60, 76, 231), (219, 134, 46), (96, 174, 39), (18, 156, 243), (173, 68
           (133, 160, 22), (153, 67, 232), (45, 110, 143), (160, 80, 40), (30, 120, 120)]
 WHITE = (255, 255, 255)
 OCCLUSION_METHODS = ["color", "cells", "difference", "cells + difference", "skin", "otsu", "hysteresis",
-                     "p-tile", "adaptive", "k-means", "mean shift", "mog2"]
+                     "p-tile", "adaptive", "k-means", "mean shift", "mog2", "grabcut"]
 
 
 @dataclass
@@ -70,6 +70,11 @@ class RenderConfig:
     mog2_variance: int = param(16, group="Occlusion: mog2", minimum=2, maximum=100,
                                help="Higher = less sensitive")
     mog2_ignore_shadows: bool = param(True, group="Occlusion: mog2", help="Keep drawing in a shadow")
+    grabcut_iterations: int = param(2, group="Occlusion: grabcut", minimum=1, maximum=5, help="More = slower")
+    grabcut_threshold: float = param(0.75, group="Occlusion: grabcut", minimum=0.1, maximum=0.9, step=0.05,
+                                     help="Start from the cells scoring below this")
+    grabcut_margin: int = param(25, group="Occlusion: grabcut", minimum=3, maximum=61, step=2,
+                                help="Size of the search area around those cells")
 
 
 def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int):
@@ -271,6 +276,9 @@ class Renderer(Stage[RenderInput, RenderOutput]):
                                                  cfg.color_limit, cfg.color_blur)
             case "mog2":
                 mask = self._background.mask(flat, cfg.mog2_history, cfg.mog2_variance, cfg.mog2_ignore_shadows)
+            case "grabcut":
+                mask = occlusion.grabcut_mask(grid.warped, now, flat, grid.cell_size, cfg.grabcut_iterations,
+                                              cfg.grabcut_threshold, cfg.grabcut_margin)
             case unknown:
                 raise ValueError(f"Unknown occlusion_method {unknown!r}")
         return occlusion.clean_mask(mask, cfg.clean_open, cfg.clean_close)
