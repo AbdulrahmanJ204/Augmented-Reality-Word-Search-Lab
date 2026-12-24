@@ -158,3 +158,11 @@ def test_hysteresis_keeps_a_weak_region_only_next_to_a_strong_one(hand):
     mask = occlusion.hysteresis_mask(flat, 9, 18, 0)
     assert not mask[20:60, 20:60].any()
     assert mask[120:160, 20:100].all()
+
+
+def test_p_tile_hides_about_the_given_part_of_the_grid():
+    flat = np.full((100, 100, 3), 200, np.uint8)
+    for column in range(100):
+        flat[:, column, 0] = 200 - column       # more and more yellow to the right
+    for percent in (10, 30):
+        assert occlusion.p_tile_mask(flat, percent, 0).mean() / 255 == pytest.approx(percent / 100, abs=0.04)

@@ -11,7 +11,8 @@ from ar_wordsearch.utils import occlusion
 COLORS = [(60, 76, 231), (219, 134, 46), (96, 174, 39), (18, 156, 243), (173, 68, 142),
           (133, 160, 22), (153, 67, 232), (45, 110, 143), (160, 80, 40), (30, 120, 120)]
 WHITE = (255, 255, 255)
-OCCLUSION_METHODS = ["color", "cells", "difference", "cells + difference", "skin", "otsu", "hysteresis"]
+OCCLUSION_METHODS = ["color", "cells", "difference", "cells + difference", "skin", "otsu", "hysteresis",
+                     "p-tile"]
 
 
 @dataclass
@@ -51,6 +52,8 @@ class RenderConfig:
                                 help="Color distance that continues a covered region")
     hysteresis_high: int = param(18, group="Occlusion: hysteresis", minimum=1, maximum=60,
                                  help="Color distance that starts a covered region")
+    p_tile_percent: int = param(20, group="Occlusion: p-tile", minimum=1, maximum=80,
+                                help="How much of the grid the hand is expected to cover (%)")
 
 
 def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int):
@@ -237,6 +240,8 @@ class Renderer(Stage[RenderInput, RenderOutput]):
                 mask = occlusion.otsu_mask(flat, cfg.otsu_minimum, cfg.color_blur)
             case "hysteresis":
                 mask = occlusion.hysteresis_mask(flat, cfg.hysteresis_low, cfg.hysteresis_high, cfg.color_blur)
+            case "p-tile":
+                mask = occlusion.p_tile_mask(flat, cfg.p_tile_percent, cfg.color_blur)
             case unknown:
                 raise ValueError(f"Unknown occlusion_method {unknown!r}")
         return occlusion.clean_mask(mask, cfg.clean_open, cfg.clean_close)

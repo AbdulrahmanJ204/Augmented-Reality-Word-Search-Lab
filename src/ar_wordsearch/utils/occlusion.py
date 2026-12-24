@@ -135,3 +135,9 @@ def hysteresis_mask(flat: np.ndarray, low: float = 9, high: float = 18, blur: in
     keep[np.unique(labels[distance > high])] = 255
     keep[0] = 0     # label 0 is everything below `low`
     return keep[labels]
+
+
+def p_tile_mask(flat: np.ndarray, percent: float = 20, blur: int = 5) -> np.ndarray:
+    """The `percent` % of the grid whose color is farthest from the paper, whatever the size of the hand."""
+    distance = paper_distance(flat, blur)
+    return above(distance, float(np.percentile(distance, 100 - percent)))
