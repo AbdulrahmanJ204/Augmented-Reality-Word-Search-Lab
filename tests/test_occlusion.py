@@ -1,9 +1,13 @@
 """Unit tests for utils/occlusion.py. Run: uv run pytest"""
+from types import SimpleNamespace
+
 import cv2
 import numpy as np
 import pytest
 
 from ar_wordsearch import testbench
+from ar_wordsearch.ar_rendering import demo
+from ar_wordsearch.utils import occlusion
 from ar_wordsearch.utils.occlusion import occlusion_mask
 
 CELL = testbench.CELL
@@ -54,3 +58,54 @@ def test_noise_and_a_small_position_error_are_not_a_hand(scene):
     gray, grid = scene
     noisy = np.clip(gray + np.random.default_rng(0).normal(0, 10, gray.shape), 0, 255).astype(np.uint8)
     assert covered_cells(np.roll(noisy, 3, axis=1), grid) == set()
+
+
+# ----- pixel methods, on the flattened grid with a simulated hand -----
+
+@pytest.fixture(scope="module")
+def hand():
+    """flat: with the hand (BGR). clean: the same frame without it. reference: gray, when it was read."""
+    i, with_hand, without = 45, demo.Scene("hand"), demo.Scene("clean")
+    inp = with_hand.input(i)
+
+    def flatten(image):
+        return cv2.warpPerspective(image, inp.homography, with_hand.grid.warped.shape[::-1])
+
+    truth = flatten(demo.add_hand(np.zeros_like(inp.frame.image), i))
+    return SimpleNamespace(flat=flatten(inp.frame.image), clean=flatten(without.input(i).frame.image),
+                           reference=with_hand.grid.warped, truth=truth)
+
+
+def score(mask, hand):
+    """(part of the hand found, part of the paper wrongly hidden). The hand's soft edge is not counted."""
+    assert mask.shape == hand.truth.shape and mask.dtype == np.uint8
+    mask = occlusion.clean_mask(mask, 5, 13) > 0
+    kernel = np.ones((7, 7), np.uint8)
+    inside, outside = cv2.erode(hand.truth, kernel) > 250, cv2.dilate(hand.truth, kernel) < 5
+    return mask[inside].mean(), mask[outside].mean()
+
+
+def test_cleaning_removes_dots_and_fills_holes_and_can_be_turned_off():
+    mask = np.zeros((100, 100), np.uint8)
+    mask[10:12, 10:12] = 255            # a dot
+    mask[40:80, 40:80] = 255
+    mask[58:61, 58:61] = 0              # a hole
+    cleaned = occlusion.clean_mask(mask, 5, 13)
+    assert not cleaned[:30].any() and cleaned[58:61, 58:61].all()
+    assert np.array_equal(occlusion.clean_mask(mask, 0, 0), mask)
+
+
+def test_color_finds_the_hand_but_not_a_shadow_or_a_gray_object(hand):
+    found, wrong = score(occlusion.color_mask(hand.flat), hand)
+    assert found > 0.95 and wrong < 0.03
+    shadow = np.linspace(0.45, 1, hand.clean.shape[1])[None, :, None]
+    assert not occlusion.color_mask((hand.clean * shadow).astype(np.uint8)).any()
+    gray = hand.clean.copy()
+    gray[100:200, 100:200] = 120
+    assert not occlusion.color_mask(gray).any()     # its known limit
+
+
+def test_color_follows_the_color_of_the_light(hand):
+    warm = (hand.flat * np.array([0.75, 0.92, 1.0])).astype(np.uint8)
+    found, wrong = score(occlusion.color_mask(warm), hand)
+    assert found > 0.9 and wrong < 0.05

@@ -11,7 +11,7 @@ from ar_wordsearch.utils import occlusion
 COLORS = [(60, 76, 231), (219, 134, 46), (96, 174, 39), (18, 156, 243), (173, 68, 142),
           (133, 160, 22), (153, 67, 232), (45, 110, 143), (160, 80, 40), (30, 120, 120)]
 WHITE = (255, 255, 255)
-OCCLUSION_METHODS = ["cells"]
+OCCLUSION_METHODS = ["color", "cells"]
 
 
 @dataclass
@@ -23,8 +23,16 @@ class RenderConfig:
     max_jump: float = param(40.0, group="Drawing", minimum=5.0, maximum=200.0, step=5.0,
                             help="A corner that moves more than this (px) is not smoothed")
     hide_covered: bool = param(True, group="Occlusion", help="Do not draw over a hand or pen")
-    occlusion_method: str = param("cells", group="Occlusion", choices=OCCLUSION_METHODS,
+    occlusion_method: str = param("color", group="Occlusion", choices=OCCLUSION_METHODS,
                                   help="How the covered part is found")
+    clean_open: int = param(5, group="Occlusion", minimum=0, maximum=31, step=1,
+                            help="Remove covered dots smaller than this. Not used by cells")
+    clean_close: int = param(13, group="Occlusion", minimum=0, maximum=41, step=1,
+                             help="Fill holes smaller than this. Not used by cells")
+    color_blur: int = param(5, group="Occlusion", minimum=0, maximum=21, step=1,
+                            help="Blur before comparing colors with the paper. 0 = off")
+    color_limit: int = param(14, group="Occlusion: color", minimum=2, maximum=60,
+                             help="A pixel whose color is farther than this from the paper is covered")
     occlusion_threshold: float = param(0.5, group="Occlusion: cells", minimum=0.1, maximum=0.9, step=0.05,
                                        help="A cell scoring below this is covered")
 
@@ -192,9 +200,18 @@ class Renderer(Stage[RenderInput, RenderOutput]):
     def _covered_mask(self, inp: RenderInput) -> np.ndarray:
         """Where something covers the paper (grid coordinates, 255 = covered), by the chosen method."""
         cfg, grid = self.config, inp.grid
-        gray = cv2.cvtColor(inp.frame.image, cv2.COLOR_BGR2GRAY)
-        return occlusion.occlusion_mask(grid.warped, gray, inp.homography, grid.cell_size,
-                                        cfg.occlusion_threshold)
+        if cfg.occlusion_method == "cells":
+            gray = cv2.cvtColor(inp.frame.image, cv2.COLOR_BGR2GRAY)
+            return occlusion.occlusion_mask(grid.warped, gray, inp.homography, grid.cell_size,
+                                            cfg.occlusion_threshold)
+
+        flat = cv2.warpPerspective(inp.frame.image, inp.homography, grid.warped.shape[::-1])
+        match cfg.occlusion_method:
+            case "color":
+                mask = occlusion.color_mask(flat, cfg.color_limit, cfg.color_blur)
+            case unknown:
+                raise ValueError(f"Unknown occlusion_method {unknown!r}")
+        return occlusion.clean_mask(mask, cfg.clean_open, cfg.clean_close)
 
     def _overlay_for(self, grid: GridOutput, solution: SolverOutput):
         """The flat canvas, redrawn only when something that affects it changes."""
