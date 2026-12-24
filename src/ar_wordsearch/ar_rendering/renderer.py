@@ -11,7 +11,7 @@ from ar_wordsearch.utils import occlusion
 COLORS = [(60, 76, 231), (219, 134, 46), (96, 174, 39), (18, 156, 243), (173, 68, 142),
           (133, 160, 22), (153, 67, 232), (45, 110, 143), (160, 80, 40), (30, 120, 120)]
 WHITE = (255, 255, 255)
-OCCLUSION_METHODS = ["color", "cells"]
+OCCLUSION_METHODS = ["color", "cells", "difference"]
 
 
 @dataclass
@@ -35,6 +35,8 @@ class RenderConfig:
                              help="A pixel whose color is farther than this from the paper is covered")
     occlusion_threshold: float = param(0.5, group="Occlusion: cells", minimum=0.1, maximum=0.9, step=0.05,
                                        help="A cell scoring below this is covered")
+    difference_limit: int = param(40, group="Occlusion: difference", minimum=5, maximum=150,
+                                  help="A pixel whose brightness changed more than this is covered")
 
 
 def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int):
@@ -206,9 +208,12 @@ class Renderer(Stage[RenderInput, RenderOutput]):
                                             cfg.occlusion_threshold)
 
         flat = cv2.warpPerspective(inp.frame.image, inp.homography, grid.warped.shape[::-1])
+        now = cv2.cvtColor(flat, cv2.COLOR_BGR2GRAY)
         match cfg.occlusion_method:
             case "color":
                 mask = occlusion.color_mask(flat, cfg.color_limit, cfg.color_blur)
+            case "difference":
+                mask = occlusion.difference_mask(grid.warped, now, cfg.difference_limit)
             case unknown:
                 raise ValueError(f"Unknown occlusion_method {unknown!r}")
         return occlusion.clean_mask(mask, cfg.clean_open, cfg.clean_close)

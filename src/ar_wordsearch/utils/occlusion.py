@@ -71,3 +71,8 @@ def above(values: np.ndarray, limit: float) -> np.ndarray:
 def color_mask(flat: np.ndarray, limit: float = 14, blur: int = 5) -> np.ndarray:
     """Fixed threshold on the color distance from the paper. Cannot see gray, black or white objects."""
     return above(paper_distance(flat, blur), limit)
+
+
+def difference_mask(reference: np.ndarray, now: np.ndarray, limit: float = 40) -> np.ndarray:
+    """Pixels whose brightness changed since the puzzle was read. A strong shadow is also a change."""
+    return above(cv2.absdiff(now, reference), limit)

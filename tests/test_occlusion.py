@@ -109,3 +109,13 @@ def test_color_follows_the_color_of_the_light(hand):
     warm = (hand.flat * np.array([0.75, 0.92, 1.0])).astype(np.uint8)
     found, wrong = score(occlusion.color_mask(warm), hand)
     assert found > 0.9 and wrong < 0.05
+
+
+def test_difference_finds_a_change_of_brightness_above_the_limit(hand):
+    changed = hand.reference.copy()
+    changed[100:200, 100:200] = 90
+    mask = occlusion.difference_mask(hand.reference, changed, 40)
+    white = hand.reference > 200
+    assert mask[100:200, 100:200][white[100:200, 100:200]].all()
+    assert not mask[250:].any()
+    assert not occlusion.difference_mask(hand.reference, changed, 200).any()
