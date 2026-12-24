@@ -5,8 +5,9 @@ from statistics import median
 import numpy as np
 
 from ar_wordsearch.core import Stage, StageContext
-from ar_wordsearch.models import (Frame, GridOutput, PuzzleDefinition, RenderInput,
-                                  SolverInput, State, TrackInput)
+from ar_wordsearch.models import (
+    Frame, GridOutput, PuzzleDefinition, RenderInput, SolverInput, State, TrackInput,
+)
 from ar_wordsearch.utils.perspective import rotate_grid
 from .config import ControllerConfig
 from .report import FrameReport
@@ -24,12 +25,17 @@ class Pipeline:
     Stages never call each other and know nothing about states. They only see their own input.
     """
 
-    def __init__(self, stages: dict[str, Stage], puzzle: PuzzleDefinition,
-                 config: ControllerConfig | None = None):
+    def __init__(
+        self,
+        stages: dict[str, Stage],
+        puzzle: PuzzleDefinition,
+        config: ControllerConfig | None = None,
+    ):
         self.stages = stages
         self.puzzle = puzzle
         self.config = config or ControllerConfig()
         self._durations: deque[float] = deque(maxlen=30)
+        self._selected_paths: dict[str, int] = {}
         self.reset()
 
     # ----- control -----
@@ -56,10 +62,41 @@ class Pipeline:
         self._stable_count = 0
         self._bad_count = 0
         self._tracker_started = False
+        self._selected_paths.clear()
 
     @property
     def fps(self) -> float:
         return 1000.0 / median(self._durations) if self._durations else 0.0
+
+    @property
+    def solution(self):
+        """Current solution, retained while the grid is being tracked."""
+        return self._solution
+
+    @property
+    def selected_paths(self) -> dict[str, int]:
+        """A copy of the user's selected path indices, keyed by word."""
+        return dict(self._selected_paths)
+
+    def select_path(self, word: str, path_index: int) -> None:
+        """Select an occurrence for a word in the current or next solution."""
+        if path_index < 0:
+            return
+        self._selected_paths[word] = path_index
+        if self._solution is not None:
+            for match in self._solution.matches:
+                if match.word == word and match.paths:
+                    match.selected_path = min(path_index, len(match.paths) - 1)
+                    break
+
+    def _apply_path_selections(self) -> None:
+        if self._solution is None:
+            return
+        for match in self._solution.matches:
+            if not match.paths:
+                continue
+            index = self._selected_paths.get(match.word, 0)
+            match.selected_path = max(0, min(index, len(match.paths) - 1))
 
     # ----- one frame -----
 
@@ -69,12 +106,27 @@ class Pipeline:
         results: dict = {}
 
         pre = self._run("preprocess", frame, ctx, results)
-        handlers = {State.SEARCH: self._search, State.LOCK: self._lock, State.READ: self._read,
-                    State.TRACK: self._track, State.LOST: self._lost}
+        handlers = {
+            State.SEARCH: self._search,
+            State.LOCK: self._lock,
+            State.READ: self._read,
+            State.TRACK: self._track,
+            State.LOST: self._lost,
+        }
         handlers[self.state](pre, ctx, results)
+        # Reapply user-selected alternatives to the current solution before
+        # rendering each frame. The solver itself remains unchanged.
+        self._apply_path_selections()
 
-        self._run("render", RenderInput(frame, self._homography, self._grid, self._solution,
-                                self.state.value, self.fps), ctx, results)
+        self._run(
+            "render",
+            RenderInput(
+                frame, self._homography, self._grid, self._solution,
+                self.state.value, self.fps,
+            ),
+            ctx,
+            results,
+        )
         total = (time.perf_counter() - start) * 1000
         self._durations.append(total)
         return FrameReport(frame, self.state, results, self.fps, total)
@@ -112,7 +164,7 @@ class Pipeline:
             self._count_bad_frame()
             return
         self._bad_count = 0
-        if not pre.is_stable:           # blurry or moving: do not read this frame
+        if not pre.is_stable:  # blurry or moving: do not read this frame
             return
         grid = self._orient(grid, ctx)
         self._grid = grid
@@ -121,6 +173,7 @@ class Pipeline:
             return
         letters = combine_readings(self._history)
         self._solution = self._run("solver", SolverInput(letters, self.puzzle), ctx, results)
+        self._apply_path_selections()
         self._homography = grid.homography
         self._tracker_started = False
         self.state = State.TRACK
@@ -130,10 +183,13 @@ class Pipeline:
         track = self._run("tracker", TrackInput(pre, start_from), ctx, results)
         self._tracker_started = True
         cfg = self.config
-        bad = (not track.ok or track.quality < cfg.min_track_quality
-               or track.reprojection_error > cfg.max_reprojection_error)
+        bad = (
+            not track.ok
+            or track.quality < cfg.min_track_quality
+            or track.reprojection_error > cfg.max_reprojection_error
+        )
         if bad:
-            self._count_bad_frame()     # keep drawing with the last good homography meanwhile
+            self._count_bad_frame()  # keep drawing with the last good homography meanwhile
         else:
             self._bad_count = 0
             self._homography = track.homography
@@ -158,7 +214,10 @@ class Pipeline:
         if not self.config.try_rotations:
             return grid
         if self._rotation is None:
-            self._rotation = max(range(4), key=lambda k: self._words_found(rotate_grid(grid, k), ctx))
+            self._rotation = max(
+                range(4),
+                key=lambda k: self._words_found(rotate_grid(grid, k), ctx),
+            )
         return rotate_grid(grid, self._rotation)
 
     def _words_found(self, grid: GridOutput, ctx) -> int:

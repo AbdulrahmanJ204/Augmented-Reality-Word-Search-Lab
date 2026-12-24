@@ -44,6 +44,7 @@ class SlotResult:
     total_ms: float = 0.0
     error: str | None = None
     note: str = ""                            # test mode score
+    solution: object | None = None            # current solution, including while tracking
 
 
 @dataclass
@@ -54,7 +55,8 @@ class Bundle:
     debug: bool = False
 
 
-def inspect_pipeline(stages: dict, puzzle, frame: Frame, role: str) -> dict:
+def inspect_pipeline(stages: dict, puzzle, frame: Frame, role: str,
+                     selected_paths: dict[str, int] | None = None) -> dict:
     """One frame through fresh copies of the stages, up to `role`. Does not disturb the live pipeline."""
     ctx = StageContext(debug=True)
     for stage in stages.values():
@@ -77,6 +79,11 @@ def inspect_pipeline(stages: dict, puzzle, frame: Frame, role: str) -> dict:
     if role == "reader":
         return results
     solution = run("solver", SolverInput(letters, puzzle))
+    for match in solution.matches:
+        paths = getattr(match, "paths", []) or []
+        if paths:
+            index = (selected_paths or {}).get(match.word, 0)
+            match.selected_path = max(0, min(index, len(paths) - 1))
     if role == "solver":
         return results
     track = run("tracker", TrackInput(pre, start_from=grid))
@@ -252,6 +259,16 @@ class Engine(threading.Thread):
         self.frame = self.source.read()
         self._inspect_pending = True
 
+    def select_path(self, slot_name: str, word: str, path_index: int) -> None:
+        """Select one occurrence for a word; called through post() on the engine thread."""
+        slot = next((item for item in self.slots if item.name == slot_name), None)
+        if slot is None:
+            return
+        slot.pipeline.select_path(word, path_index)
+        if not self.playing and self.frame is not None:
+            self._inspect_pending = True
+            self._wake.set()
+
     # ----- work -----
 
     def _live_step(self) -> None:
@@ -293,16 +310,37 @@ class Engine(threading.Thread):
             try:
                 if self.test:
                     sample = isinstance(self.source, testbench.SampleSource)
-                    results, note = testbench.run(self.test, slot.pipeline.stages, frame, sample, self._test_started)
+                    results, note = testbench.run(
+                        self.test,
+                        slot.pipeline.stages,
+                        frame,
+                        sample,
+                        self._test_started,
+                        slot.pipeline.selected_paths,
+                    )
                     total = sum(r.timing_ms for r in results.values())
-                    out[slot.name] = SlotResult(results, None, 0.0, total, note=note)
+                    solver_result = results.get("solver")
+                    solution = solver_result.output if solver_result is not None else None
+                    out[slot.name] = SlotResult(
+                        results, None, 0.0, total, note=note, solution=solution
+                    )
                 elif mode == "live":
                     report = slot.pipeline.process_frame(frame, ctx)
-                    out[slot.name] = SlotResult(report.results, report.state, report.fps, report.total_ms)
+                    out[slot.name] = SlotResult(
+                        report.results, report.state, report.fps, report.total_ms,
+                        solution=slot.pipeline.solution,
+                    )
                 else:
-                    results = inspect_pipeline(self._fresh_stages(slot), slot.pipeline.puzzle, frame, self.role)
+                    results = inspect_pipeline(
+                        self._fresh_stages(slot), slot.pipeline.puzzle, frame, self.role,
+                        slot.pipeline.selected_paths,
+                    )
                     total = sum(r.timing_ms for r in results.values())
-                    out[slot.name] = SlotResult(results, None, 0.0, total)
+                    solver_result = results.get("solver")
+                    solution = solver_result.output if solver_result is not None else None
+                    out[slot.name] = SlotResult(
+                        results, None, 0.0, total, solution=solution
+                    )
             except Exception:
                 out[slot.name] = SlotResult({}, error=traceback.format_exc())
                 failed = True

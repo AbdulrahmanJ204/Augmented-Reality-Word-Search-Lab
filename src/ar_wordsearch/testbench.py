@@ -10,6 +10,7 @@ from ar_wordsearch.input_source.base import Source
 from ar_wordsearch.models import (CellReading, Frame, GridOutput, PreprocessOutput, PuzzleDefinition,
                                   RecognitionOutput, RenderInput, SolverInput, SolverOutput, SourceInfo,
                                   TrackInput, WordMatch)
+from ar_wordsearch.models.grid import Cell
 
 TESTS = {"Test: off": None, "Test: Preprocess + Grid": "grid", "Test: Reader": "reader",
          "Test: Solver": "solver", "Test: Tracker": "tracker", "Test: Render": "render"}
@@ -18,6 +19,12 @@ N, CELL = 10, 48
 SIZE = N * CELL
 _PLACED = {"CAMERA": ((0, 1), (0, 1)), "PIXEL": ((2, 9), (1, 0)), "VISION": ((9, 7), (0, -1)),
            "FILTER": ((2, 0), (1, 1)), "EDGE": ((8, 5), (-1, 1))}
+# A word that turns: right -> down-right -> down
+_TURNING = {
+    "TURN": [(1, 3), (1, 4), (2, 5), (3, 5)]
+}
+
+
 _rng = np.random.default_rng(7)
 LETTERS = [[chr(65 + int(_rng.integers(26))) for _ in range(N)] for _ in range(N)]
 EXPECTED = {}
@@ -25,6 +32,12 @@ for _word, ((_r, _c), (_dr, _dc)) in _PLACED.items():
     EXPECTED[_word] = [(_r + _dr * i, _c + _dc * i) for i in range(len(_word))]
     for _letter, (_y, _x) in zip(_word, EXPECTED[_word]):
         LETTERS[_y][_x] = _letter
+
+for _word, _path in _TURNING.items():
+    EXPECTED[_word] = _path
+    for _letter, (_y, _x) in zip(_word,EXPECTED[_word]):
+        LETTERS[_y][_x] = _letter
+        
 
 _FLAT = np.full((SIZE, SIZE), 255, np.uint8)
 for _r in range(N):
@@ -51,8 +64,10 @@ def true_grid(i: int, gray: np.ndarray | None = None) -> GridOutput:
 
 
 def true_solution() -> SolverOutput:
-    return SolverOutput([WordMatch(w, "found", cells) for w, cells in EXPECTED.items()], "truth")
-
+    return SolverOutput(
+        [WordMatch(w, "found", [cells]) for w, cells in EXPECTED.items()],
+        "truth",
+    )
 
 class SampleSource(Source):
     LENGTH = 150
@@ -86,8 +101,31 @@ class SampleSource(Source):
 def _outline(image, corners, color):
     cv2.polylines(image, [corners.astype(np.int32).reshape(-1, 1, 2)], True, color, 3)
 
+def _match_paths(match: WordMatch) -> list[list[Cell]]:
+    """Normalize WordMatch paths, including the older flat representation."""
+    paths = match.paths
 
-def run(role: str, stages: dict, frame: Frame, is_sample: bool, started: set) -> tuple[dict, str]:
+    if not paths:
+        return []
+
+    # Older representation: list[Cell] instead of list[list[Cell]]
+    if (
+        isinstance(paths[0], tuple)
+        and len(paths[0]) == 2
+        and all(isinstance(v, (int, np.integer)) for v in paths[0])
+    ):
+        return [paths]
+
+    return paths
+
+def run(
+    role: str,
+    stages: dict,
+    frame: Frame,
+    is_sample: bool,
+    started: set,
+    selected_paths: dict[str, int] | None = None,
+) -> tuple[dict, str]:
     """Run only the tested stage(s). Returns (role -> StageResult, score text)."""
     ctx = StageContext(debug=True)
     results: dict = {}
@@ -122,17 +160,64 @@ def run(role: str, stages: dict, frame: Frame, is_sample: bool, started: set) ->
         return results, f"letters correct {right}/{N * N}"
 
     if role == "solver":
-        letters = RecognitionOutput([[CellReading([(x, 1.0)]) for x in row] for row in LETTERS])
-        out = go("solver", SolverInput(letters, PuzzleDefinition("test", list(EXPECTED))))
-        view = cv2.cvtColor(_FLAT, cv2.COLOR_GRAY2BGR)
-        for match in out.matches:
-            if match.cells:
-                ends = [(c * CELL + CELL // 2, r * CELL + CELL // 2) for r, c in (match.cells[0], match.cells[-1])]
-                cv2.line(view, *ends, (80, 160, 80), 4, cv2.LINE_AA)
-        show("solver", "found words", view)
-        right = sum(EXPECTED.get(m.word) == [tuple(c) for c in m.cells] for m in out.matches)
-        return results, f"words correct {right}/{len(EXPECTED)}"
+        letters = RecognitionOutput(
+            [[CellReading([(x, 1.0)]) for x in row] for row in LETTERS]
+        )
+        out = go(
+            "solver",
+            SolverInput(letters, PuzzleDefinition("test", list(EXPECTED))),
+        )
 
+        view = cv2.cvtColor(_FLAT, cv2.COLOR_GRAY2BGR)
+
+        right = 0
+
+        for match in out.matches:
+            paths = _match_paths(match)
+
+            if not paths:
+                continue
+            match.selected_path = max(
+                0,
+                min((selected_paths or {}).get(match.word, 0), len(paths) - 1),
+            )
+
+            # Check whether the expected path exists among the returned paths.
+            expected_path = EXPECTED.get(match.word)
+            if expected_path is not None:
+                right += any(
+                    [tuple(cell) for cell in path] == expected_path
+                    for path in paths
+                )
+
+            # Draw the currently selected path.
+            selected = min(match.selected_path, len(paths) - 1)
+            path = paths[selected]
+
+            if path:
+                points = np.array(
+                    [
+                        (
+                            c * CELL + CELL // 2,
+                            r * CELL + CELL // 2,
+                        )
+                        for r, c in path
+                    ],
+                    dtype=np.int32,
+                ).reshape(-1, 1, 2)
+
+                cv2.polylines(
+                    view,
+                    [points],
+                    False,
+                    (80, 160, 80),
+                    4,
+                    cv2.LINE_AA,
+                )
+
+        show("solver", "found words", view)
+
+        return results, f"words correct {right}/{len(EXPECTED)}"
     if role == "tracker":
         binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
         pre = PreprocessOutput(gray, binary, gray, binary, 1.0, 0.0, 100.0, True)
