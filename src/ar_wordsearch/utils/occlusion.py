@@ -115,3 +115,13 @@ def skin_mask(flat: np.ndarray, cr_min: int = 135, cr_max: int = 180,
               cb_min: int = 77, cb_max: int = 127) -> np.ndarray:
     """Pixels inside a fixed range of skin colors. Cannot see a pen, and the range depends on the light."""
     return cv2.inRange(cv2.cvtColor(flat, cv2.COLOR_BGR2YCrCb), (0, cr_min, cb_min), (255, cr_max, cb_max))
+
+
+def otsu_mask(flat: np.ndarray, minimum: float = 10, blur: int = 5) -> np.ndarray:
+    """Color distance with the threshold that best splits it into two groups, chosen again in every frame.
+
+    With no hand there is only one group, and Otsu still splits it. `minimum` prevents that; 0 = plain Otsu.
+    """
+    distance = paper_distance(flat, blur)
+    limit, _ = cv2.threshold(distance, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    return above(distance, max(limit, minimum))

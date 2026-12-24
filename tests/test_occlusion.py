@@ -136,3 +136,12 @@ def test_skin_finds_skin_but_not_a_blue_pen(hand):
     pen = hand.clean.copy()
     pen[100:200, 100:200] = (150, 60, 30)
     assert not occlusion.skin_mask(pen)[100:200, 100:200].any()     # its known limit
+
+
+def test_otsu_finds_the_hand_and_needs_its_minimum_when_there_is_none(hand):
+    found, wrong = score(occlusion.otsu_mask(hand.flat), hand)
+    assert found > 0.9 and wrong < 0.03
+    tinted = hand.clean.copy()
+    tinted[:, :240, 0] = np.clip(tinted[:, :240, 0] * 0.96, 0, 255)     # a slightly yellow half, as real paper has
+    assert occlusion.otsu_mask(tinted, minimum=0).mean() > 255 * 0.2
+    assert not occlusion.otsu_mask(tinted, minimum=10).any()
