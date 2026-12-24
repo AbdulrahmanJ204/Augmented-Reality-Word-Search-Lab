@@ -119,3 +119,12 @@ def test_difference_finds_a_change_of_brightness_above_the_limit(hand):
     assert mask[100:200, 100:200][white[100:200, 100:200]].all()
     assert not mask[250:].any()
     assert not occlusion.difference_mask(hand.reference, changed, 200).any()
+
+
+def test_cells_and_difference_finds_the_hand_also_in_weaker_light(hand):
+    for light in (1.0, 0.6):
+        now = (cv2.cvtColor(hand.flat, cv2.COLOR_BGR2GRAY) * light).astype(np.uint8)
+        found, wrong = score(occlusion.cells_difference_mask(hand.reference, now, CELL), hand)
+        assert found > 0.8 and wrong < 0.08
+    darker = (hand.reference * 0.6).astype(np.uint8)    # weaker light and no hand
+    assert not occlusion.cells_difference_mask(hand.reference, darker, CELL).any()

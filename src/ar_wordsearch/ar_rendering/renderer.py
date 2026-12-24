@@ -11,7 +11,7 @@ from ar_wordsearch.utils import occlusion
 COLORS = [(60, 76, 231), (219, 134, 46), (96, 174, 39), (18, 156, 243), (173, 68, 142),
           (133, 160, 22), (153, 67, 232), (45, 110, 143), (160, 80, 40), (30, 120, 120)]
 WHITE = (255, 255, 255)
-OCCLUSION_METHODS = ["color", "cells", "difference"]
+OCCLUSION_METHODS = ["color", "cells", "difference", "cells + difference"]
 
 
 @dataclass
@@ -37,6 +37,10 @@ class RenderConfig:
                                        help="A cell scoring below this is covered")
     difference_limit: int = param(40, group="Occlusion: difference", minimum=5, maximum=150,
                                   help="A pixel whose brightness changed more than this is covered")
+    both_threshold: float = param(0.75, group="Occlusion: cells + difference", minimum=0.1, maximum=0.9, step=0.05,
+                                  help="Look for the hand around cells scoring below this")
+    both_limit: int = param(25, group="Occlusion: cells + difference", minimum=5, maximum=150,
+                            help="A pixel there whose brightness changed more than this is covered")
 
 
 def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int):
@@ -214,6 +218,9 @@ class Renderer(Stage[RenderInput, RenderOutput]):
                 mask = occlusion.color_mask(flat, cfg.color_limit, cfg.color_blur)
             case "difference":
                 mask = occlusion.difference_mask(grid.warped, now, cfg.difference_limit)
+            case "cells + difference":
+                mask = occlusion.cells_difference_mask(grid.warped, now, grid.cell_size,
+                                                       cfg.both_threshold, cfg.both_limit)
             case unknown:
                 raise ValueError(f"Unknown occlusion_method {unknown!r}")
         return occlusion.clean_mask(mask, cfg.clean_open, cfg.clean_close)

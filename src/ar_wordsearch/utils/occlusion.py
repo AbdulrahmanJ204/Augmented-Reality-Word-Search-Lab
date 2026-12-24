@@ -76,3 +76,36 @@ def color_mask(flat: np.ndarray, limit: float = 14, blur: int = 5) -> np.ndarray
 def difference_mask(reference: np.ndarray, now: np.ndarray, limit: float = 40) -> np.ndarray:
     """Pixels whose brightness changed since the puzzle was read. A strong shadow is also a change."""
     return above(cv2.absdiff(now, reference), limit)
+
+
+def light_change(reference: np.ndarray, now: np.ndarray, near: np.ndarray, rough: np.ndarray,
+                 cell: int) -> np.ndarray:
+    """Brightness now / then for every pixel, measured on the paper of the cells away from the hand."""
+    rows, cols = reference.shape[0] // cell, reference.shape[1] // cell
+    white = (reference > np.percentile(reference, 40)).astype(np.float32)
+
+    def per_cell(values):
+        return cv2.resize(values, (cols, rows), interpolation=cv2.INTER_AREA)
+
+    def spread(values):
+        return cv2.GaussianBlur(values, (0, 0), 2)
+
+    light = per_cell(now * white) / np.maximum(per_cell(reference * white), 1)
+    center = slice(cell // 2, None, cell)
+    use = (near[center, center] == 0).astype(np.float32)
+    if use.sum() < 5:       # the hand is close to everything: use every cell it does not cover
+        use = (rough[center, center] == 0).astype(np.float32)
+    # a covered cell takes the light of its visible neighbors
+    light = np.where(use > 0, light, spread(light * use) / np.maximum(spread(use), 1e-6)).astype(np.float32)
+    return cv2.resize(light, reference.shape[::-1], interpolation=cv2.INTER_LINEAR)
+
+
+def cells_difference_mask(reference: np.ndarray, now: np.ndarray, cell_size: int,
+                          threshold: float = 0.75, limit: float = 25) -> np.ndarray:
+    """occlusion_mask finds roughly where the hand is; the difference, corrected for the light, finds its pixels."""
+    rough = occlusion_mask(reference, now, np.eye(3), cell_size, threshold)
+    if not rough.any():
+        return rough
+    near = cv2.dilate(rough, np.ones((2 * cell_size + 1, 2 * cell_size + 1), np.uint8))  # one cell around
+    expected = np.clip(reference * light_change(reference, now, near, rough, cell_size), 0, 255).astype(np.uint8)
+    return cv2.bitwise_and(above(cv2.absdiff(now, expected), limit), near)
