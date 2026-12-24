@@ -11,7 +11,7 @@ from ar_wordsearch.utils import occlusion
 COLORS = [(60, 76, 231), (219, 134, 46), (96, 174, 39), (18, 156, 243), (173, 68, 142),
           (133, 160, 22), (153, 67, 232), (45, 110, 143), (160, 80, 40), (30, 120, 120)]
 WHITE = (255, 255, 255)
-OCCLUSION_METHODS = ["color", "cells", "difference", "cells + difference"]
+OCCLUSION_METHODS = ["color", "cells", "difference", "cells + difference", "skin"]
 
 
 @dataclass
@@ -41,6 +41,10 @@ class RenderConfig:
                                   help="Look for the hand around cells scoring below this")
     both_limit: int = param(25, group="Occlusion: cells + difference", minimum=5, maximum=150,
                             help="A pixel there whose brightness changed more than this is covered")
+    skin_cr_min: int = param(135, group="Occlusion: skin", minimum=0, maximum=255, help="Cr: how red")
+    skin_cr_max: int = param(180, group="Occlusion: skin", minimum=0, maximum=255)
+    skin_cb_min: int = param(77, group="Occlusion: skin", minimum=0, maximum=255, help="Cb: how blue")
+    skin_cb_max: int = param(127, group="Occlusion: skin", minimum=0, maximum=255)
 
 
 def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int):
@@ -221,6 +225,8 @@ class Renderer(Stage[RenderInput, RenderOutput]):
             case "cells + difference":
                 mask = occlusion.cells_difference_mask(grid.warped, now, grid.cell_size,
                                                        cfg.both_threshold, cfg.both_limit)
+            case "skin":
+                mask = occlusion.skin_mask(flat, cfg.skin_cr_min, cfg.skin_cr_max, cfg.skin_cb_min, cfg.skin_cb_max)
             case unknown:
                 raise ValueError(f"Unknown occlusion_method {unknown!r}")
         return occlusion.clean_mask(mask, cfg.clean_open, cfg.clean_close)

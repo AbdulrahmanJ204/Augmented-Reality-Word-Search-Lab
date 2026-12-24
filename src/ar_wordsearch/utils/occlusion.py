@@ -109,3 +109,9 @@ def cells_difference_mask(reference: np.ndarray, now: np.ndarray, cell_size: int
     near = cv2.dilate(rough, np.ones((2 * cell_size + 1, 2 * cell_size + 1), np.uint8))  # one cell around
     expected = np.clip(reference * light_change(reference, now, near, rough, cell_size), 0, 255).astype(np.uint8)
     return cv2.bitwise_and(above(cv2.absdiff(now, expected), limit), near)
+
+
+def skin_mask(flat: np.ndarray, cr_min: int = 135, cr_max: int = 180,
+              cb_min: int = 77, cb_max: int = 127) -> np.ndarray:
+    """Pixels inside a fixed range of skin colors. Cannot see a pen, and the range depends on the light."""
+    return cv2.inRange(cv2.cvtColor(flat, cv2.COLOR_BGR2YCrCb), (0, cr_min, cb_min), (255, cr_max, cb_max))

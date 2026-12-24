@@ -128,3 +128,11 @@ def test_cells_and_difference_finds_the_hand_also_in_weaker_light(hand):
         assert found > 0.8 and wrong < 0.08
     darker = (hand.reference * 0.6).astype(np.uint8)    # weaker light and no hand
     assert not occlusion.cells_difference_mask(hand.reference, darker, CELL).any()
+
+
+def test_skin_finds_skin_but_not_a_blue_pen(hand):
+    found, wrong = score(occlusion.skin_mask(hand.flat), hand)
+    assert found > 0.95 and wrong < 0.03
+    pen = hand.clean.copy()
+    pen[100:200, 100:200] = (150, 60, 30)
+    assert not occlusion.skin_mask(pen)[100:200, 100:200].any()     # its known limit
