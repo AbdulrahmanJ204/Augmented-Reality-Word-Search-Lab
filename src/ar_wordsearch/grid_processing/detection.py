@@ -153,56 +153,68 @@ def grid_regularity(
     return float(np.sqrt(row_reg * col_reg))
 
 
+
 def grid_confidence(
     warped: np.ndarray,
     rows: int,
     cols: int,
     center_box_ratio: float = 0.50,
     min_cell_ink: float = 0.08,
+    max_cell_ink: float = 0.80,
     margin_contrast: float = 1.30,
     ink_thresh_offset: int = 0,
 ) -> float:
-    """0..1: the fraction of cells with ink in the center and clear margins."""
+    """0..1: fraction of cells satisfying center-ink and margin criteria."""
+
     if rows <= 0 or cols <= 0:
         return 0.0
 
-    # No border trimming here so cell slicing aligns strictly with (rows * cell_size, cols * cell_size)
-    ink = _ink_mask(warped, border_trim=0.0, ink_thresh_offset=ink_thresh_offset)
+    if not 0.0 < center_box_ratio <= 1.0:
+        return 0.0
+
+    ink = _ink_mask(
+        warped,
+        border_trim=0.0,
+        ink_thresh_offset=ink_thresh_offset,
+    )
+
     h, w = ink.shape
-    cell_h = h / rows
-    cell_w = w / cols
+    cell_h, cell_w = h // rows, w // cols
 
+    if cell_h < 6 or cell_w < 6:
+        return 0.0
+
+    # Preserve V1's efficient vectorized cell extraction.
+    ink = ink[:rows * cell_h, :cols * cell_w]
+    cells = ink.reshape(
+        rows, cell_h, cols, cell_w
+    ).transpose(0, 2, 1, 3)
+
+    ys, xs = np.mgrid[0:cell_h, 0:cell_w]
+    fy = (ys + 0.5) / cell_h
+    fx = (xs + 0.5) / cell_w
+
+    # Configurable center region.
     pad = (1.0 - center_box_ratio) / 2.0
-    valid_cells = 0
-    total_cells = rows * cols
+    center = (
+        (fy >= pad) & (fy < 1.0 - pad)
+        & (fx >= pad) & (fx < 1.0 - pad)
+    )
 
-    for r in range(rows):
-        y0, y1 = int(round(r * cell_h)), int(round((r + 1) * cell_h))
-        for c in range(cols):
-            x0, x1 = int(round(c * cell_w)), int(round((c + 1) * cell_w))
-            cell = ink[y0:y1, x0:x1]
-            ch, cw = cell.shape
-            if ch < 6 or cw < 6:
-                continue
+    # Outer margin ring, excluding the center.
+    outer = (
+        (fy >= 0.10) & (fy < 0.90)
+        & (fx >= 0.10) & (fx < 0.90)
+    )
+    ring = outer & ~center
 
-            # Inner center box where the letter sits
-            cy0, cy1 = int(round(ch * pad)), int(round(ch * (1.0 - pad)))
-            cx0, cx1 = int(round(cw * pad)), int(round(cw * (1.0 - pad)))
-            center = cell[cy0:cy1, cx0:cx1]
-            center_ink = float(center.mean())
+    center_ink = cells[..., center].mean(axis=-1)
+    ring_ink = cells[..., ring].mean(axis=-1)
 
-            # Surrounding margin ring (inset 10% from outer cell edge to ignore printed gridlines)
-            oy0, oy1 = int(round(ch * 0.10)), int(round(ch * 0.90))
-            ox0, ox1 = int(round(cw * 0.10)), int(round(cw * 0.90))
-            outer = cell[oy0:oy1, ox0:ox1]
-            ring_ink_sum = float(outer.sum() - center.sum())
-            ring_area = max(1, outer.size - center.size)
-            ring_ink = ring_ink_sum / ring_area
+    valid = (
+        (center_ink >= min_cell_ink)
+        & (center_ink <= max_cell_ink)
+        & (center_ink >= ring_ink * margin_contrast)
+    )
 
-            if (
-                min_cell_ink <= center_ink <= 0.80
-                and center_ink >= ring_ink * margin_contrast
-            ):
-                valid_cells += 1
-
-    return float(valid_cells / total_cells)
+    return float(valid.mean())

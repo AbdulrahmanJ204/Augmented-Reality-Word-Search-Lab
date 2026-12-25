@@ -11,7 +11,7 @@ __pycache__/
 .pycharm/
 # C extensions
 *.so
-
+*.png
 # Distribution / packaging
 .Python
 build/
