@@ -10,6 +10,7 @@ from ar_wordsearch.input_source.base import Source
 from ar_wordsearch.models import (CellReading, Frame, GridOutput, PreprocessOutput, PuzzleDefinition,
                                   RecognitionOutput, RenderInput, SolverInput, SolverOutput, SourceInfo,
                                   TrackInput, WordMatch)
+from ar_wordsearch.utils.glyph import count_holes
 
 TESTS = {"Test: off": None, "Test: Preprocess + Grid": "grid", "Test: Reader": "reader",
          "Test: Solver": "solver", "Test: Tracker": "tracker", "Test: Render": "render"}
@@ -113,13 +114,155 @@ def run(role: str, stages: dict, frame: Frame, is_sample: bool, started: set) ->
         error = np.linalg.norm(grid.corners - corners_at(i), axis=1).mean()
         return results, f"grid {grid.rows}x{grid.cols} (true {N}x{N}), corner error {error:.1f} px"
 
+    
     if role == "reader":
+        from ar_wordsearch.utils.glyph import extract_letter, normalize_glyph
+
         grid = true_grid(i, gray if is_sample else None)
         out = go("reader", grid)
         show("reader", "input grid", grid.warped)
+
         got = out.letter_matrix()
-        right = sum(got[r][c] == LETTERS[r][c] for r in range(min(N, len(got))) for c in range(min(N, len(got[r]))))
-        return results, f"letters correct {right}/{N * N}"
+                # Reader Baseline: visualize the recognized letter matrix.
+        rows = len(got)
+        cols = max((len(row) for row in got), default=0)
+
+        cell_size = 48
+        array_view = np.full(
+            (rows * cell_size, cols * cell_size, 3),
+            255,
+            np.uint8,
+        )
+
+        for r, row in enumerate(got):
+            for c, letter in enumerate(row):
+                x = c * cell_size
+                y = r * cell_size
+
+                cv2.rectangle(
+                    array_view,
+                    (x, y),
+                    (x + cell_size, y + cell_size),
+                    (180, 180, 180),
+                    1,
+                )
+
+                cv2.putText(
+                    array_view,
+                    letter,
+                    (x + 13, y + 33),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.8,
+                    (0, 0, 0),
+                    2,
+                    cv2.LINE_AA,
+                )
+
+        show("reader", "Reader Output Array", array_view)
+
+        right = sum(
+            got[r][c] == LETTERS[r][c]
+            for r in range(min(N, len(got)))
+            for c in range(min(N, len(got[r]))))
+        
+
+        # Reader-only diagnostics: inspect misclassified cells.
+        cell_margin = stages["reader"].config.cell_margin
+        margin = int(CELL * cell_margin)
+
+        error_records = []
+
+        for r in range(N):
+            for c in range(N):
+                expected = LETTERS[r][c]
+
+                actual = (
+                    got[r][c]
+                    if r < len(got) and c < len(got[r])
+                    else "?"
+                )
+
+                if actual == expected:
+                    continue
+
+                y1 = r * CELL + margin
+                y2 = (r + 1) * CELL - margin
+                x1 = c * CELL + margin
+                x2 = (c + 1) * CELL - margin
+
+                cell_gray = grid.warped[y1:y2, x1:x2]
+
+                glyph = extract_letter(cell_gray)
+
+                if glyph is not None:
+                    normalized = normalize_glyph(glyph)
+                    holes = count_holes(normalized)
+                    glyph_view = cv2.resize(
+                        normalized,
+                        (48, 48),
+                        interpolation=cv2.INTER_NEAREST,
+                    )
+                else:
+                    glyph_view = np.zeros((48, 48), np.uint8)
+
+                reading = out.cells[r][c]
+                candidates = reading.candidates
+
+                error_records.append(
+                        (r, c, expected, actual, candidates, glyph_view, holes)
+)
+
+        # Build an image containing only misclassified cells.
+        row_height = 70
+        panel_width = 360
+
+        error_view = np.full(
+            (max(1, len(error_records)) * row_height, panel_width, 3),
+            255,
+            np.uint8,
+        )
+
+        for idx, record in enumerate(error_records):
+            r, c, expected, actual, candidates, glyph_view, holes = record
+
+            y = idx * row_height
+
+            error_view[y:y + 48, 5:53] = cv2.cvtColor(
+                glyph_view,
+                cv2.COLOR_GRAY2BGR,
+            )
+
+            candidate_text = " ".join(
+                f"{letter}:{score:.3f}"
+                for letter, score in candidates
+            )
+
+            cv2.putText(
+    error_view,
+    f"Holes:{holes}",
+    (60, y + 60),
+    cv2.FONT_HERSHEY_SIMPLEX,
+    0.42,
+    (0, 0, 0),
+    1,
+    cv2.LINE_AA,
+)
+
+            cv2.putText(
+                error_view,
+                candidate_text[:42],
+                (60, y + 45),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.42,
+                (0, 0, 0),
+                1,
+                cv2.LINE_AA,
+            )
+
+        show("reader", "Reader errors and candidates", error_view)
+
+        return results, f"letters correct {right}/{N * N}, errors {len(error_records)}"
+
 
     if role == "solver":
         letters = RecognitionOutput([[CellReading([(x, 1.0)]) for x in row] for row in LETTERS])
