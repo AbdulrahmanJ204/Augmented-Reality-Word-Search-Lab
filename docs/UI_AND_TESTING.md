@@ -30,6 +30,9 @@ the frame is run through every stage up to that one.
 To see your own debug images, return them in `StageResult(debug_images={...})` when `ctx.debug` is on.
 
 The controller has no Test mode. Check it in the full app: show the sheet, cover it, swap it, and watch the state.
+While tracking a stable sheet, the controller periodically re-reads a configurable sample of cells. If enough
+top-ranked letters change, it clears the old solution and returns to READ. Use the Track recheck controls to
+adjust the interval, sample size, and mismatch ratio while testing sheet swaps.
 
 ## Adding or grouping parameters
 A tunable number is one line in the stage's config, and its control appears in the Lab by itself:

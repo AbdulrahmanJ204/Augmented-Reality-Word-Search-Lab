@@ -12,7 +12,7 @@ from ar_wordsearch.tracking.trackers import _PoseConfig, _Tracker, _TrackingFail
 @dataclass
 class LKConfig(_PoseConfig):
     max_points: int = param(200, minimum=20, maximum=500, step=10, group="Features")
-    window_size: int = param(11, minimum=7, maximum=51, step=2, group="Flow")
+    window_size: int = param(21, minimum=7, maximum=51, step=2, group="Flow")
     min_points: int = param(30, minimum=4, maximum=200, group="RANSAC", help="Minimum inliers")
     ransac_threshold: float = param(3.0, minimum=0.5, maximum=20.0, step=0.5, group="RANSAC",
                                     help="Inlier distance in rectified grid pixels")

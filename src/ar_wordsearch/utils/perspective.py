@@ -1,6 +1,7 @@
 import cv2
 import numpy as np
 from ar_wordsearch.models import GridOutput
+from dataclasses import replace
 
 
 def order_corners(points: np.ndarray) -> np.ndarray:
@@ -59,4 +60,15 @@ def rotate_grid(grid: GridOutput, quarter_turns: int) -> GridOutput:
     Rotates `warped`, swaps rows/cols for odd turns, and composes the homography with the
     rotation so that frame -> grid stays correct. Corners are unchanged. 0 returns the grid as is.
     """
-    raise NotImplementedError
+    turns = quarter_turns % 4
+    if turns == 0 or not grid.found:
+        return grid
+    warped, homography, rows, cols = grid.warped, grid.homography, grid.rows, grid.cols
+    for _ in range(turns):                   # one clockwise quarter turn at a time
+        h = warped.shape[0]
+        rotation = np.array([[0, -1, h], [1, 0, 0], [0, 0, 1]], np.float64)
+        homography = rotation @ homography
+        warped = cv2.rotate(warped, cv2.ROTATE_90_CLOCKWISE)
+        rows, cols = cols, rows
+    return replace(grid, warped=warped, homography=homography, rows=rows, cols=cols)
+

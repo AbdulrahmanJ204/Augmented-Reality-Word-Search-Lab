@@ -6,9 +6,9 @@ import numpy as np
 
 from ar_wordsearch.core import Stage, StageContext
 from ar_wordsearch.models import (
-    Frame, GridOutput, PuzzleDefinition, RenderInput, SolverInput, State, TrackInput,
+    Frame, GridOutput, PuzzleDefinition, RecognitionOutput, RenderInput, SolverInput, State, TrackInput,
 )
-from ar_wordsearch.utils.perspective import rotate_grid
+from ar_wordsearch.utils.perspective import rotate_grid, warp_to_grid
 from .config import ControllerConfig
 from .report import FrameReport
 from .voting import combine_readings
@@ -59,8 +59,10 @@ class Pipeline:
         self._homography = None
         self._rotation: int | None = None
         self._history = []
+        self._letters: RecognitionOutput | None = None
         self._stable_count = 0
         self._bad_count = 0
+        self._track_frames = 0
         self._tracker_started = False
         self._selected_paths.clear()
 
@@ -172,6 +174,7 @@ class Pipeline:
         if len(self._history) < self.config.vote_frames:
             return
         letters = combine_readings(self._history)
+        self._letters = letters
         self._solution = self._run("solver", SolverInput(letters, self.puzzle), ctx, results)
         self._apply_path_selections()
         self._homography = grid.homography
@@ -185,6 +188,7 @@ class Pipeline:
         cfg = self.config
         bad = (
             not track.ok
+            or track.homography is None
             or track.quality < cfg.min_track_quality
             or track.reprojection_error > cfg.max_reprojection_error
         )
@@ -192,9 +196,72 @@ class Pipeline:
             self._count_bad_frame()  # keep drawing with the last good homography meanwhile
         else:
             self._bad_count = 0
-            self._homography = track.homography
-        # TODO: periodically re-read a few cells to detect changed content or a swapped paper
-        #       (then go back to READ).
+            if track.homography is not None:
+                self._homography = track.homography
+            self._track_frames = min(self._track_frames + 1, cfg.recheck_interval_frames)
+            if (
+                self._track_frames >= cfg.recheck_interval_frames
+                and pre.is_stable
+                and self._grid is not None
+                and self._letters is not None
+                and self._homography is not None
+            ):
+                self._track_frames = 0
+                if self._paper_content_changed(pre, ctx):
+                    self._clear_memory()
+                    self.state = State.SEARCH
+
+    def _paper_content_changed(self, pre, ctx) -> bool:
+        """Re-read a sparse set of cells using the tracked pose, without running grid detection."""
+        grid = self._grid
+        baseline = self._letters
+        if grid is None or baseline is None or self._homography is None:
+            return False
+        if grid.rows <= 0 or grid.cols <= 0 or grid.cell_size <= 0:
+            raise ValueError("Cannot re-read cells from a grid with invalid dimensions")
+
+        cell_size = grid.cell_size
+        warped = warp_to_grid(
+            pre.gray,
+            self._homography,
+            grid.cols * cell_size,
+            grid.rows * cell_size,
+        )
+        sample_count = min(self.config.recheck_cells, grid.rows * grid.cols)
+        flat_indices = np.linspace(
+            0, grid.rows * grid.cols - 1, num=sample_count, dtype=int
+        )
+        cells = [(int(index) // grid.cols, int(index) % grid.cols) for index in flat_indices]
+        sample_image = np.concatenate(
+            [
+                warped[row * cell_size:(row + 1) * cell_size,
+                       col * cell_size:(col + 1) * cell_size]
+                for row, col in cells
+            ],
+            axis=1,
+        )
+        sample_grid = GridOutput(
+            found=True,
+            warped=sample_image,
+            rows=1,
+            cols=len(cells),
+            cell_size=cell_size,
+        )
+        current = self.stages["reader"].run(sample_grid, ctx).output
+        if len(current.cells) != 1 or len(current.cells[0]) != len(cells):
+            raise ValueError("Reader returned an invalid result for sampled grid cells")
+
+        compared = 0
+        mismatches = 0
+        for (row, col), reading in zip(cells, current.cells[0]):
+            original = baseline.cells[row][col]
+            if not original.candidates or not reading.candidates:
+                continue
+            compared += 1
+            if original.letter != reading.letter:
+                mismatches += 1
+
+        return compared > 0 and mismatches / compared >= self.config.recheck_mismatch_ratio
 
     def _lost(self, pre, ctx, results):
         for stage in self.stages.values():
