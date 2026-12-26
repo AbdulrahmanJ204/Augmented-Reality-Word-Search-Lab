@@ -21,11 +21,19 @@ class PreprocessConfig:
         False, group="Filter experiment", help="Blur the input before denoising"
     )
     motion_blur_length: int = param(
-        15, group="Filter experiment", minimum=3, maximum=51, step=2,
+        15,
+        group="Filter experiment",
+        minimum=3,
+        maximum=51,
+        step=2,
         help="Length of the simulated motion trail in pixels",
     )
     motion_blur_angle_degrees: int = param(
-        0, group="Filter experiment", minimum=0, maximum=180, step=5,
+        0,
+        group="Filter experiment",
+        minimum=0,
+        maximum=180,
+        step=5,
         help="Direction of the simulated motion trail",
     )
 
@@ -69,7 +77,7 @@ class PreprocessConfig:
         8.0, group="Frame quality", minimum=0.0, maximum=50.0, step=0.5
     )
     min_sharpness: float = param(
-        15.0, group="Frame quality", minimum=0.0, maximum=1000.0, step=10.0
+        5.0, group="Frame quality", minimum=0.0, maximum=50.0, step=1.0
     )
 
 

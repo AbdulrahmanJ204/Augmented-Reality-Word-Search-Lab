@@ -40,7 +40,7 @@ def test_line_covers_the_center_of_every_letter(grid):
 
 
 def test_line_has_round_ends(grid):
-    colors = flat_colors(grid, SolverOutput([WordMatch("AB", "found", [(4, 4), (4, 5)])], "t"))
+    colors = flat_colors(grid, SolverOutput([WordMatch("AB", "found", [[(4, 4), (4, 5)]])], "t"))
     x, y = (int(v) for v in grid.cell_center_grid((4, 4)))
     assert colors[y, x - 6].any()           # the line goes a little past the first center
     assert not colors[y - 7, x - 7].any()   # but its corner is cut: round, not square
@@ -59,11 +59,11 @@ def test_uncertain_word_has_question_mark_badge_above_start(grid):
     match = WordMatch("AB", "uncertain", [[(4, 4), (4, 5)]])
     colors, coverage = R.draw_overlay(grid, SolverOutput([match], "t"), 16)
     start_x, start_y = (int(v) for v in grid.cell_center_grid((4, 4)))
-    radius = max(4, round(grid.cell_size * 0.19))
-    badge_y = start_y - radius - 2
-    badge_x = start_x + radius - 3
+    radius = max(16, round(grid.cell_size * 0.19))
+    badge_x = int(np.clip(start_x, radius + 1, grid.cols * grid.cell_size - radius - 2))
+    badge_y = max(radius + 1, start_y - radius - 2)
 
-    assert tuple(colors[badge_y, badge_x]) == R.COLORS[0]
+    assert tuple(colors[badge_y, badge_x]) == R.RED
     assert coverage[badge_y, badge_x] == 255
 
 
@@ -90,10 +90,10 @@ def test_overlay_is_redrawn_only_when_something_changes(make_input, monkeypatch)
     for _ in range(3):
         stage.run(make_input())
     assert len(calls) == 1
-    stage.run(make_input(solution=SolverOutput([WordMatch("AB", "found", [(4, 4), (4, 5)])], "t")))
+    stage.run(make_input(solution=SolverOutput([WordMatch("AB", "found", [[(4, 4), (4, 5)]])], "t")))
     assert len(calls) == 2
     stage.config.line_thickness = 20
-    stage.run(make_input(solution=SolverOutput([WordMatch("AB", "found", [(4, 4), (4, 5)])], "t")))
+    stage.run(make_input(solution=SolverOutput([WordMatch("AB", "found", [[(4, 4), (4, 5)]])], "t")))
     assert len(calls) == 3
 
 
