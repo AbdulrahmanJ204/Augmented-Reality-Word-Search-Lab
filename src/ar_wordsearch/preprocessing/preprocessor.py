@@ -1,21 +1,33 @@
 from dataclasses import asdict, dataclass
+import time
 
 import cv2
 import numpy as np
 
 from ar_wordsearch.core import Stage, StageContext, StageResult, param, register
 from ar_wordsearch.models import Frame, PreprocessOutput
-from ar_wordsearch.utils.filters import DENOISE_METHODS, denoise
+from ar_wordsearch.utils.filters import DENOISE_METHODS, denoise, motion_blur
 from ar_wordsearch.utils.illumination import ILLUMINATION_METHODS, correct_illumination
 from ar_wordsearch.utils.threshold import THRESHOLD_METHODS, binarize
 from ar_wordsearch.utils.pyramid import downscale, downscale_binary
-from ar_wordsearch.utils.quality import motion_score, sharpness
+from ar_wordsearch.utils.quality import motion_score, psnr, sharpness
 
 
 @dataclass
 class PreprocessConfig:
     denoise: str = param("gaussian", group="Denoise", choices=DENOISE_METHODS)
     denoise_ksize: int = param(5, group="Denoise", minimum=3, maximum=15, step=2)
+    artificial_motion_blur: bool = param(
+        False, group="Filter experiment", help="Blur the input before denoising"
+    )
+    motion_blur_length: int = param(
+        15, group="Filter experiment", minimum=3, maximum=51, step=2,
+        help="Length of the simulated motion trail in pixels",
+    )
+    motion_blur_angle_degrees: int = param(
+        0, group="Filter experiment", minimum=0, maximum=180, step=5,
+        help="Direction of the simulated motion trail",
+    )
 
     illumination_method: str = param(
         "clahe", group="Illumination", choices=ILLUMINATION_METHODS
@@ -84,8 +96,20 @@ class Preprocessor(Stage[Frame, PreprocessOutput]):
     def process(self, inp: Frame, ctx: StageContext) -> StageResult[PreprocessOutput]:
         cfg = self.config
 
-        gray = cv2.cvtColor(inp.image, cv2.COLOR_BGR2GRAY)
+        reference_gray = cv2.cvtColor(inp.image, cv2.COLOR_BGR2GRAY)
+        gray = (
+            motion_blur(
+                reference_gray,
+                cfg.motion_blur_length,
+                cfg.motion_blur_angle_degrees,
+            )
+            if cfg.artificial_motion_blur
+            else reference_gray
+        )
+        filter_started = time.perf_counter()
         denoised = denoise(gray, cfg.denoise, cfg.denoise_ksize, **asdict(cfg))
+        filter_time_ms = (time.perf_counter() - filter_started) * 1000.0
+        filter_psnr_db = psnr(reference_gray, denoised)
         illuminated = correct_illumination(denoised, **asdict(cfg))
         binary = binarize(
             illuminated,
@@ -125,18 +149,23 @@ class Preprocessor(Stage[Frame, PreprocessOutput]):
         images, metrics = {}, {}
         if ctx.debug:
             images = {
-                "gray": gray,
+                "gray": reference_gray,
                 "denoised": denoised,
                 "illuminated": illuminated,
                 "binary": binary,
                 "small_gray": small_gray,
                 "small_binary": small_binary,
             }
+            if cfg.artificial_motion_blur:
+                images["motion_blurred"] = gray
             metrics = {
                 "sharpness": sharp_val,
                 "motion_score": motion_val,
                 "is_stable": float(is_stable),
                 "scale": scale,
+                "filter_psnr_db": filter_psnr_db,
+                "filter_time_ms": filter_time_ms,
+                "artificial_motion_blur": float(cfg.artificial_motion_blur),
             }
 
         return StageResult(out, images, metrics)
