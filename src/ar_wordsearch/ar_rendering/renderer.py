@@ -101,6 +101,25 @@ def draw_overlay(grid: GridOutput, solution: SolverOutput, thickness: int):
             colors, [points], False, COLORS[i % len(COLORS)], thickness, cv2.LINE_AA
         )
         cv2.polylines(coverage, [points], False, 255, thickness, cv2.LINE_AA)
+        if len(points) >= 2:
+            cv2.arrowedLine(
+                colors,
+                tuple(points[-2]),
+                tuple(points[-1]),
+                COLORS[i % len(COLORS)],
+                thickness,
+                cv2.LINE_AA,
+                tipLength=0.35,
+            )
+            cv2.arrowedLine(
+                coverage,
+                tuple(points[-2]),
+                tuple(points[-1]),
+                255,
+                thickness,
+                cv2.LINE_AA,
+                tipLength=0.35,
+            )
 
     return colors, coverage
 
