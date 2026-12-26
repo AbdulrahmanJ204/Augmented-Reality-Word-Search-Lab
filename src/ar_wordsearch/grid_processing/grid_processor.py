@@ -4,9 +4,19 @@ import cv2
 import numpy as np
 
 from ar_wordsearch.core import Stage, StageContext, StageResult, param, register
-from ar_wordsearch.grid_processing.detection import estimate_grid_size, find_candidates, grid_confidence, grid_regularity
+from ar_wordsearch.grid_processing.detection import (
+    estimate_grid_size,
+    find_candidates,
+    grid_confidence,
+    grid_regularity,
+)
 from ar_wordsearch.models import GridOutput, PreprocessOutput
-from ar_wordsearch.utils.perspective import compute_homography, order_corners, refine_corners, warp_to_grid
+from ar_wordsearch.utils.perspective import (
+    compute_homography,
+    order_corners,
+    refine_corners,
+    warp_to_grid,
+)
 
 
 @dataclass
@@ -69,7 +79,7 @@ class GridConfig:
         help="Min periodicity score for candidates",
     )
     min_confidence: float = param(
-        0.80,
+        0.70,
         group="Detection",
         minimum=0.0,
         maximum=1.0,
@@ -113,6 +123,14 @@ class GridConfig:
         step=0.01,
         help="Min ink density in cell center",
     )
+    max_cell_ink: float = param(
+        0.90,
+        group="Verification",
+        minimum=0.60,
+        maximum=1.0,
+        step=0.01,
+        help="Max ink density in cell center",
+    )
     margin_contrast: float = param(
         1.30,
         group="Verification",
@@ -143,7 +161,6 @@ class GridProcessor(Stage[PreprocessOutput, GridOutput]):
     role = "grid"
     name = "default"
     Config = GridConfig
-    
 
     def process(
         self, inp: PreprocessOutput, ctx: StageContext
@@ -174,29 +191,37 @@ class GridProcessor(Stage[PreprocessOutput, GridOutput]):
                 ink_thresh_offset=cfg.ink_thresh_offset,
             )
             scored.append((reg, ordered))
-            
+
         scored.sort(key=lambda item: item[0], reverse=True)
         best_reg = scored[0][0] if scored else 0.0
-        
+
         if ctx.debug:
             metrics["candidates"] = float(len(scored))
             metrics["best_regularity"] = float(best_reg)
             cand_vis = cv2.cvtColor(inp.small_gray, cv2.COLOR_GRAY2BGR)
             for i, (reg, q) in enumerate(scored):
-                color = (0, 255, 0) if (i == 0 and reg >= cfg.min_regularity) else (0, 165, 255)
-                cv2.polylines(cand_vis, [q.astype(np.int32).reshape(-1, 1, 2)], True, color, 2)
+                color = (
+                    (0, 255, 0)
+                    if (i == 0 and reg >= cfg.min_regularity)
+                    else (0, 165, 255)
+                )
+                cv2.polylines(
+                    cand_vis, [q.astype(np.int32).reshape(-1, 1, 2)], True, color, 2
+                )
             debug["candidates"] = cand_vis
-        
-        
+
         if not scored or best_reg < cfg.min_regularity:
             if ctx.debug:
                 metrics["confidence"] = 0.0
             return StageResult(GridOutput(found=False, confidence=0.0), debug, metrics)
-        
-        
+
         _, best_quad = scored[0]
         raw_corners = (best_quad + 0.5) * inp.scale - 0.5
-        corners = refine_corners(inp.gray, raw_corners) if cfg.subpixel else raw_corners.astype(np.float32)
+        corners = (
+            refine_corners(inp.gray, raw_corners)
+            if cfg.subpixel
+            else raw_corners.astype(np.float32)
+        )
         if ctx.debug:
             corner_vis = cv2.cvtColor(inp.gray, cv2.COLOR_GRAY2BGR)
             for pt in raw_corners.astype(np.int32):
@@ -204,12 +229,13 @@ class GridProcessor(Stage[PreprocessOutput, GridOutput]):
             for pt in corners.astype(np.int32):
                 cv2.circle(corner_vis, tuple(pt), 4, (255, 255, 0), -1)
             debug["corners"] = corner_vis
-        
 
         sides_x, sides_y = self.estimate_sides(corners)
         est_w = int(np.clip(round(sides_x), 256, 1024))
         est_h = int(np.clip(round(sides_y), 256, 1024))
-        work_full = warp_to_grid(inp.gray, compute_homography(corners, est_w, est_h), est_w, est_h)        
+        work_full = warp_to_grid(
+            inp.gray, compute_homography(corners, est_w, est_h), est_w, est_h
+        )
 
         rows, cols = estimate_grid_size(
             work_full,
@@ -218,18 +244,19 @@ class GridProcessor(Stage[PreprocessOutput, GridOutput]):
             border_trim=cfg.border_trim,
             ink_thresh_offset=cfg.ink_thresh_offset,
         )
-        
+
         size_w = cols * cfg.cell_size
         size_h = rows * cfg.cell_size
         homography = compute_homography(corners, size_w, size_h)
-        warped = warp_to_grid(inp.gray, homography, size_w, size_h)                       
-        
+        warped = warp_to_grid(inp.gray, homography, size_w, size_h)
+
         confidence = grid_confidence(
             warped,
             rows,
             cols,
             center_box_ratio=cfg.center_box_ratio,
             min_cell_ink=cfg.min_cell_ink,
+            max_cell_ink=cfg.max_cell_ink,
             margin_contrast=cfg.margin_contrast,
             ink_thresh_offset=cfg.ink_thresh_offset,
         )
@@ -238,12 +265,15 @@ class GridProcessor(Stage[PreprocessOutput, GridOutput]):
             metrics["cols"] = float(cols)
             metrics["confidence"] = float(confidence)
             debug["warped"] = warped
-        
-        
-        in_range = (cfg.min_cells <= rows <= cfg.max_cells) and (cfg.min_cells <= cols <= cfg.max_cells)
+
+        in_range = (cfg.min_cells <= rows <= cfg.max_cells) and (
+            cfg.min_cells <= cols <= cfg.max_cells
+        )
         if not in_range or confidence < cfg.min_confidence:
-            return StageResult(GridOutput(found=False, confidence=confidence), debug, metrics)
-        
+            return StageResult(
+                GridOutput(found=False, confidence=confidence), debug, metrics
+            )
+
         grid = GridOutput(
             found=True,
             corners=corners.astype(np.float32),
@@ -254,13 +284,13 @@ class GridProcessor(Stage[PreprocessOutput, GridOutput]):
             cell_size=cfg.cell_size,
             confidence=confidence,
         )
-        return StageResult(grid, debug, metrics) 
-        
+        return StageResult(grid, debug, metrics)
+
     def estimate_sides(self, ordered):
         top_len = np.linalg.norm(ordered[1] - ordered[0])
-        bottom_len =  np.linalg.norm(ordered[2] - ordered[3])
+        bottom_len = np.linalg.norm(ordered[2] - ordered[3])
         sides_x = (top_len + bottom_len) / 2.0
         right_len = np.linalg.norm(ordered[2] - ordered[1])
         left_len = np.linalg.norm(ordered[3] - ordered[0])
         sides_y = (right_len + left_len) / 2.0
-        return sides_x,sides_y
+        return sides_x, sides_y

@@ -13,4 +13,14 @@ class ControllerConfig:
     max_bad_frames: int = param(5, group="Track", minimum=1, maximum=30, help="Consecutive bad frames before LOST")
     min_track_quality: float = param(0.5, group="Track", minimum=0.0, maximum=1.0, step=0.05)
     max_reprojection_error: float = param(5.0, group="Track", minimum=0.5, maximum=30.0, step=0.5)
+    recheck_interval_frames: int = param(
+        30, group="Track", minimum=1, maximum=300, help="Good tracking frames between paper-content checks"
+    )
+    recheck_cells: int = param(
+        8, group="Track", minimum=1, maximum=64, help="Cells sampled to detect a changed puzzle sheet"
+    )
+    recheck_mismatch_ratio: float = param(
+        0.5, group="Track", minimum=0.1, maximum=1.0, step=0.05,
+        help="Fraction of sampled cells that must disagree before reading again",
+    )
     try_rotations: bool = param(False, group="Read", help="Try the 4 grid rotations, keep the one that finds most words")

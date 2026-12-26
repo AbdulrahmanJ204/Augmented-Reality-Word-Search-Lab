@@ -46,6 +46,38 @@ def test_line_has_round_ends(grid):
     assert not colors[y - 7, x - 7].any()   # but its corner is cut: round, not square
 
 
+def test_word_line_has_an_arrowhead_at_its_last_letter(grid):
+    colors = flat_colors(
+        grid,
+        SolverOutput([WordMatch("AB", "found", [[(4, 4), (4, 5)]])], "t"),
+    )
+    end_x, end_y = (int(v) for v in grid.cell_center_grid((4, 5)))
+    assert colors[end_y - 5, end_x - 9].any()
+
+
+def test_uncertain_word_has_question_mark_badge_above_start(grid):
+    match = WordMatch("AB", "uncertain", [[(4, 4), (4, 5)]])
+    colors, coverage = R.draw_overlay(grid, SolverOutput([match], "t"), 16)
+    start_x, start_y = (int(v) for v in grid.cell_center_grid((4, 4)))
+    radius = max(4, round(grid.cell_size * 0.19))
+    badge_y = start_y - radius - 2
+    badge_x = start_x + radius - 3
+
+    assert tuple(colors[badge_y, badge_x]) == R.COLORS[0]
+    assert coverage[badge_y, badge_x] == 255
+
+
+def test_found_word_does_not_have_question_mark_badge(grid):
+    match = WordMatch("AB", "found", [[(4, 4), (4, 5)]])
+    colors, _ = R.draw_overlay(grid, SolverOutput([match], "t"), 16)
+    start_x, start_y = (int(v) for v in grid.cell_center_grid((4, 4)))
+    radius = max(4, round(grid.cell_size * 0.19))
+    badge_y = start_y - radius - 2
+    badge_x = start_x + radius - 3
+
+    assert not colors[badge_y, badge_x].any()
+
+
 def test_missing_words_are_not_drawn(grid):
     assert not flat_colors(grid, SolverOutput([WordMatch("ROBOT", "missing")], "t")).any()
 

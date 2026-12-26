@@ -3,6 +3,7 @@ puzzles/
 src/ar_wordsearch/assets/fonts_cache/
 snapshots/
 recordings/
+experiments/
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
@@ -11,7 +12,8 @@ __pycache__/
 .pycharm/
 # C extensions
 *.so
-
+*.png
+*.pdf
 # Distribution / packaging
 .Python
 build/
