@@ -1,57 +1,117 @@
+
 import cv2
 import numpy as np
 
-GLYPH_SIZE = 32   # templates and the Reader must use the same size, so it is a constant, not a config
+GLYPH_SIZE = 32
 
 
-def extract_letter(cell_gray: np.ndarray, ink: np.ndarray | None = None) -> np.ndarray | None:
-    """Separate the letter from the cell background (connected components). None if no letter found.
+def extract_letter(
+    cell_gray: np.ndarray,
+    ink: np.ndarray | None = None,
+) -> np.ndarray | None:
+    """Extract the letter from a cell using connected components.
 
-    cell_gray: the cell crop. ink: optional ready 0/255 ink mask of the same size (otherwise Otsu here).
-    Returns a 0/255 mask (letter = 255).
+    Keeps meaningful components, including disconnected parts of letters.
+    Returns a binary mask cropped to the letter's bounding box.
     """
+
     if ink is None:
-        ink = cv2.threshold(cell_gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
-    h, w = ink.shape[:2]
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
-    min_area = max(4, int(0.01 * h * w))
+        ink = cv2.threshold(
+            cell_gray,
+            0,
+            255,
+            cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU,
+        )[1]
+
+    # Correct polarity if the foreground occupies most of the image.
+    if np.count_nonzero(ink) > ink.size / 2:
+        ink = cv2.bitwise_not(ink)
+
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        ink,
+        connectivity=8,
+    )
+
     keep = []
+
     for i in range(1, count):
-        x, y, cw, ch, area = stats[i]
-        touches_border = x <= 0 or y <= 0 or x + cw >= w or y + ch >= h
-        if area >= min_area and not touches_border:   # border-touching blobs are neighbours or grid lines
+        area = stats[i, cv2.CC_STAT_AREA]
+
+        # Remove small components that are likely noise.
+        if area >= 5:
             keep.append(i)
-    if not keep and count > 1:                        # fallback: the biggest blob, whatever it touches
-        biggest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-        if stats[biggest, cv2.CC_STAT_AREA] >= min_area:
-            keep = [biggest]
+
     if not keep:
         return None
-    return np.isin(labels, keep).astype(np.uint8) * 255
+
+    # Merge all meaningful components.
+    letter_mask = np.isin(labels, keep).astype(np.uint8) * 255
+
+    # Crop around the complete glyph.
+    ys, xs = np.nonzero(letter_mask)
+
+    if len(xs) == 0:
+        return None
+
+    return letter_mask[
+        ys.min():ys.max() + 1,
+        xs.min():xs.max() + 1,
+    ]
 
 
 def normalize_glyph(letter: np.ndarray) -> np.ndarray:
-    """Crop to the letter's bounding box, resize to GLYPH_SIZE x GLYPH_SIZE keeping aspect ratio, center.
-    Used by BOTH the template generator and the Letter Reader."""
+    """Resize glyph to 32x32, preserving aspect ratio and centering."""
+
     ys, xs = np.nonzero(letter)
     canvas = np.zeros((GLYPH_SIZE, GLYPH_SIZE), np.uint8)
+
     if len(xs) == 0:
         return canvas
-    crop = letter[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+
+    crop = letter[
+        ys.min():ys.max() + 1,
+        xs.min():xs.max() + 1,
+    ]
+
     h, w = crop.shape
-    target = GLYPH_SIZE - 4                           # small border around the letter
+    target = GLYPH_SIZE - 4
+
     scale = target / max(h, w)
-    new_w, new_h = max(1, round(w * scale)), max(1, round(h * scale))
-    resized = cv2.resize(crop, (new_w, new_h), interpolation=cv2.INTER_AREA)
-    x0, y0 = (GLYPH_SIZE - new_w) // 2, (GLYPH_SIZE - new_h) // 2
+
+    new_w = max(1, round(w * scale))
+    new_h = max(1, round(h * scale))
+
+    resized = cv2.resize(
+        crop,
+        (new_w, new_h),
+        interpolation=cv2.INTER_AREA,
+    )
+
+    x0 = (GLYPH_SIZE - new_w) // 2
+    y0 = (GLYPH_SIZE - new_h) // 2
+
     canvas[y0:y0 + new_h, x0:x0 + new_w] = resized
-    return cv2.GaussianBlur(canvas, (3, 3), 0)         # soften so a 1-pixel shift does not hurt matching
+
+    return cv2.GaussianBlur(canvas, (3, 3), 0)
 
 
 def count_holes(glyph: np.ndarray) -> int:
-    """Number of enclosed holes (B=2, A D O P Q R=1, others 0) in a normalized glyph."""
+    """Count enclosed holes in a normalized glyph."""
+
     binary = (glyph > 100).astype(np.uint8)
-    contours, hierarchy = cv2.findContours(binary, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+
+    contours, hierarchy = cv2.findContours(
+        binary,
+        cv2.RETR_CCOMP,
+        cv2.CHAIN_APPROX_SIMPLE,
+    )
+
     if hierarchy is None:
         return 0
-    return sum(1 for i, c in enumerate(contours) if hierarchy[0][i][3] != -1 and cv2.contourArea(c) >= 4)
+
+    return sum(
+        1
+        for i, contour in enumerate(contours)
+        if hierarchy[0][i][3] != -1
+        and cv2.contourArea(contour) >= 4
+    )
