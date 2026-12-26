@@ -1,87 +1,104 @@
-import numpy as np
+
 import cv2
-from ar_wordsearch.utils.threshold import binarize
+import numpy as np
 
-GLYPH_SIZE = 32   # templates and the Reader must use the same size, so it is a constant, not a config
+GLYPH_SIZE = 32
 
 
-def extract_letter(cell_gray: np.ndarray) -> np.ndarray | None:
-    if cell_gray is None or cell_gray.size == 0:
-        return None
+def extract_letter(
+    cell_gray: np.ndarray,
+    ink: np.ndarray | None = None,
+) -> np.ndarray | None:
+    """Extract the letter from a cell using connected components.
 
-    binary = binarize(cell_gray, method="otsu")
-    if np.count_nonzero(binary) > binary.size // 2:
-        binary = cv2.bitwise_not(binary)
+    Keeps meaningful components, including disconnected parts of letters.
+    Returns a binary mask cropped to the letter's bounding box.
+    """
 
-    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(
-        binary,
-        connectivity=8
+    if ink is None:
+        ink = cv2.threshold(
+            cell_gray,
+            0,
+            255,
+            cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU,
+        )[1]
+
+    # Correct polarity if the foreground occupies most of the image.
+    if np.count_nonzero(ink) > ink.size / 2:
+        ink = cv2.bitwise_not(ink)
+
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        ink,
+        connectivity=8,
     )
 
-    if num_labels <= 1:
+    keep = []
+
+    for i in range(1, count):
+        area = stats[i, cv2.CC_STAT_AREA]
+
+        # Remove small components that are likely noise.
+        if area >= 5:
+            keep.append(i)
+
+    if not keep:
         return None
 
-    components = []
+    # Merge all meaningful components.
+    letter_mask = np.isin(labels, keep).astype(np.uint8) * 255
 
-    for i in range(1, num_labels):
-        x, y, w, h, area = stats[i]
+    # Crop around the complete glyph.
+    ys, xs = np.nonzero(letter_mask)
 
-        if area < 5:
-            continue
-
-        components.append((x, y, w, h, area, i))
-
-    if not components:
+    if len(xs) == 0:
         return None
 
-    x_min = min(c[0] for c in components)
-    y_min = min(c[1] for c in components)
-    x_max = max(c[0] + c[2] for c in components)
-    y_max = max(c[1] + c[3] for c in components)
-
-    letter_mask = np.zeros_like(binary)
-
-    for _, _, _, _, _, label_id in components:
-        letter_mask[labels == label_id] = 255
-
-    return letter_mask[y_min:y_max, x_min:x_max]
+    return letter_mask[
+        ys.min():ys.max() + 1,
+        xs.min():xs.max() + 1,
+    ]
 
 
 def normalize_glyph(letter: np.ndarray) -> np.ndarray:
-    points = cv2.findNonZero(letter)
+    """Resize glyph to 32x32, preserving aspect ratio and centering."""
 
-    if points is None:
-        return np.zeros((GLYPH_SIZE, GLYPH_SIZE), dtype=np.uint8)
+    ys, xs = np.nonzero(letter)
+    canvas = np.zeros((GLYPH_SIZE, GLYPH_SIZE), np.uint8)
 
-    x, y, w, h = cv2.boundingRect(points)
-    cropped = letter[y:y + h, x:x + w]
+    if len(xs) == 0:
+        return canvas
 
-    scale = (GLYPH_SIZE - 4) / max(w, h)
+    crop = letter[
+        ys.min():ys.max() + 1,
+        xs.min():xs.max() + 1,
+    ]
+
+    h, w = crop.shape
+    target = GLYPH_SIZE - 4
+
+    scale = target / max(h, w)
 
     new_w = max(1, round(w * scale))
     new_h = max(1, round(h * scale))
 
     resized = cv2.resize(
-        cropped,
+        crop,
         (new_w, new_h),
-        interpolation=cv2.INTER_NEAREST
+        interpolation=cv2.INTER_AREA,
     )
 
-    canvas = np.zeros((GLYPH_SIZE, GLYPH_SIZE), dtype=np.uint8)
+    x0 = (GLYPH_SIZE - new_w) // 2
+    y0 = (GLYPH_SIZE - new_h) // 2
 
-    x_offset = (GLYPH_SIZE - new_w) // 2
-    y_offset = (GLYPH_SIZE - new_h) // 2
+    canvas[y0:y0 + new_h, x0:x0 + new_w] = resized
 
-    canvas[y_offset:y_offset + new_h, x_offset:x_offset + new_w] = resized
+    return cv2.GaussianBlur(canvas, (3, 3), 0)
 
-    return canvas
 
 def count_holes(glyph: np.ndarray) -> int:
-    """Count enclosed background regions inside a binary glyph.
+    """Count enclosed holes in a normalized glyph."""
 
-    Expected format: white glyph on black background.
-    """
-    binary = np.where(glyph > 0, 255, 0).astype(np.uint8)
+    binary = (glyph > 100).astype(np.uint8)
 
     contours, hierarchy = cv2.findContours(
         binary,
@@ -92,12 +109,9 @@ def count_holes(glyph: np.ndarray) -> int:
     if hierarchy is None:
         return 0
 
-    holes = 0
-
-    for index, contour in enumerate(contours):
-        parent = hierarchy[0][index][3]
-
-        if parent != -1:
-            holes += 1
-
-    return holes
+    return sum(
+        1
+        for i, contour in enumerate(contours)
+        if hierarchy[0][i][3] != -1
+        and cv2.contourArea(contour) >= 4
+    )
