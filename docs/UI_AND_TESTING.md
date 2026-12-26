@@ -12,7 +12,9 @@ Start it with `uv run lab`.
 
 Use **Options > Record experiment** while playing to save the raw input, each pipeline's
 rendered video, and `frames.jsonl` with per-frame timings, stage metrics, state, grid/letter
-results, and word matches. Stop recording by unchecking it; the experiment folder contains
+results, word matches, and references to each stage's debug images. Debug images are stored
+as lossless PNGs under `debug_images/` and are available in the experiment preview. Stop
+recording by unchecking it; the experiment folder contains
 `manifest.json` and all files needed by **Options > Open experiment preview...**. The preview
 loads the saved pipeline settings and lets you play, step, or scrub frames with the slider above
 the image; the Results tabs show the recorded metrics for the selected frame.

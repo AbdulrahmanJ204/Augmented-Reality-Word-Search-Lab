@@ -6,6 +6,7 @@ reads results with `latest` and `events`.
 """
 import queue
 import json
+import re
 import threading
 import time
 import traceback
@@ -133,6 +134,7 @@ class Engine(threading.Thread):
         self._experiment_frame_count = 0
         self._experiment_preview = False
         self._preview_captures: dict[str, cv2.VideoCapture] = {}
+        self._preview_root: Path | None = None
         self._preview_metrics_file = None
         self._preview_offsets: list[int] = []
         self._preview_manifest: dict | None = None
@@ -247,6 +249,7 @@ class Engine(threading.Thread):
                 raise ValueError("Experiment has no recorded frame metrics")
 
             self._preview_captures = {}
+            self._preview_root = root
             for pipeline in pipelines:
                 name = pipeline.get("name")
                 video_name = pipeline.get("rendered_video")
@@ -541,7 +544,11 @@ class Engine(threading.Thread):
                 "words": list(self.slots[0].pipeline.puzzle.words),
             },
             "pipelines": [],
-            "files": {"raw_video": "raw.mp4", "frames": "frames.jsonl"},
+            "files": {
+                "raw_video": "raw.mp4",
+                "frames": "frames.jsonl",
+                "debug_images_directory": "debug_images",
+            },
             "complete": False,
         }
         self._experiment_raw_writer = cv2.VideoWriter(
@@ -586,7 +593,7 @@ class Engine(threading.Thread):
                 "timestamp": frame.timestamp,
                 "pipelines": {},
             }
-            for slot in self.slots:
+            for pipeline_index, slot in enumerate(self.slots):
                 result = slots.get(slot.name)
                 if result is None:
                     raise RuntimeError(f"Missing results for pipeline {slot.name}")
@@ -600,11 +607,63 @@ class Engine(threading.Thread):
                     raise RuntimeError(f"No rendered video writer for pipeline {slot.name}")
                 writer.write(rendered_image)
                 stage_data = {}
+                debug_image_data = {}
+                frame_index = self._experiment_frame_count
                 for role, stage_result in result.results.items():
                     stage_data[role] = {
                         "timing_ms": stage_result.timing_ms,
                         "metrics": self._json_safe(stage_result.metrics),
                     }
+                    saved_images = {}
+                    for image_index, (name, image) in enumerate(
+                        stage_result.debug_images.items()
+                    ):
+                        if (
+                            not isinstance(image, np.ndarray)
+                            or image.ndim not in (2, 3)
+                            or not image.size
+                        ):
+                            raise ValueError(
+                                f"Invalid debug image {name!r} from stage {role}"
+                            )
+                        if image.ndim == 3 and image.shape[2] == 1:
+                            image = image[:, :, 0]
+                        elif image.ndim == 3 and image.shape[2] != 3:
+                            raise ValueError(
+                                f"Debug image {name!r} from stage {role} must have 1 or 3 channels"
+                            )
+                        if image.dtype != np.uint8:
+                            if not np.issubdtype(image.dtype, np.number):
+                                raise ValueError(
+                                    f"Debug image {name!r} from stage {role} must be numeric"
+                                )
+                            image = cv2.normalize(
+                                image.astype(np.float32),
+                                None,
+                                0,
+                                255,
+                                cv2.NORM_MINMAX,
+                            ).astype(np.uint8)
+                        label = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name)).strip("._")
+                        label = label[:80] or "image"
+                        relative_path = Path(
+                            "debug_images",
+                            f"frame_{frame_index:08d}",
+                            f"pipeline_{pipeline_index}",
+                            re.sub(r"[^A-Za-z0-9._-]+", "_", role),
+                            f"{image_index:02d}_{label}.png",
+                        )
+                        image_path = self._experiment_dir / relative_path
+                        image_path.parent.mkdir(parents=True, exist_ok=True)
+                        ok, encoded = cv2.imencode(".png", image)
+                        if not ok:
+                            raise RuntimeError(
+                                f"Could not encode debug image {name!r} from stage {role}"
+                            )
+                        image_path.write_bytes(encoded.tobytes())
+                        saved_images[str(name)] = relative_path.as_posix()
+                    if saved_images:
+                        debug_image_data[role] = saved_images
                 solution = result.solution
                 words = [
                     {
@@ -623,6 +682,7 @@ class Engine(threading.Thread):
                     "fps": result.fps,
                     "total_ms": result.total_ms,
                     "stage_results": stage_data,
+                    "debug_images": debug_image_data,
                     "words": words,
                     "error": result.error,
                 }
@@ -708,6 +768,7 @@ class Engine(threading.Thread):
             self._preview_metrics_file = None
         self._preview_offsets.clear()
         self._preview_manifest = None
+        self._preview_root = None
         if self._experiment_preview:
             self._experiment_preview = False
             self.events.put(("experiment", None))
@@ -745,6 +806,28 @@ class Engine(threading.Thread):
                         metrics=metrics,
                         timing_ms=float(stage_data.get("timing_ms", 0.0)),
                     )
+                debug_image_refs = pipeline_data.get("debug_images", {})
+                if not isinstance(debug_image_refs, dict):
+                    raise ValueError("Invalid experiment debug image references")
+                for role, images in debug_image_refs.items():
+                    if role not in stage_results or not isinstance(images, dict):
+                        raise ValueError(f"Invalid debug images for stage {role}")
+                    for name, relative_path in images.items():
+                        if not isinstance(name, str) or not isinstance(relative_path, str):
+                            raise ValueError(f"Invalid debug image reference for stage {role}")
+                        path = Path(relative_path)
+                        if path.is_absolute() or ".." in path.parts:
+                            raise ValueError("Experiment debug image path must be relative")
+                        if self._preview_root is None:
+                            raise RuntimeError("Experiment preview directory is unavailable")
+                        image = cv2.imread(
+                            str(self._preview_root / path), cv2.IMREAD_UNCHANGED
+                        )
+                        if image is None:
+                            raise RuntimeError(
+                                f"Cannot read recorded debug image for {role}: {name}"
+                            )
+                        stage_results[role].debug_images[name] = image
                 matches = []
                 for word_data in pipeline_data.get("words", []):
                     paths = [
