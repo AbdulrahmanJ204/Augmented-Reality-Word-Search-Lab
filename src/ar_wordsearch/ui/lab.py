@@ -6,8 +6,10 @@ All processing runs in ui/engine.py on a background thread; this file only draws
 """
 
 import copy
+import json
 import queue
 import time
+from dataclasses import asdict, fields
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -16,6 +18,7 @@ import cv2
 import numpy as np
 
 from ar_wordsearch.controller import Pipeline, build_stages
+from ar_wordsearch.controller.config import ControllerConfig
 from ar_wordsearch.controller.factory import DEFAULT_CHOICES
 from ar_wordsearch.core import describe, get, names
 from ar_wordsearch.evaluation import ConfusionMatrix, load_truth
@@ -30,6 +33,8 @@ from .widgets import LAYOUTS, ImageView, ParamPanel, Slider, ViewerArea, fmt
 
 ITEMS = ROLES + ["controller"]
 BUDGET_MS = 1000 / 15  # the PDF's 15 FPS
+PRESET_VERSION = 1
+DEFAULT_PRESET_PATH = Path.home() / ".ar_wordsearch" / "default_preset.json"
 
 
 def state_color(state: State) -> str:
@@ -67,9 +72,19 @@ class Lab:
         self._inspect_job = None
         self._last_bundle: Bundle | None = None
         self.panel_layout_var = tk.StringVar(value="Stacked")
+        self._preview_slider_job: str | None = None
+        self._updating_preview_slider = False
+        self._experiment_frame_count = 0
 
         self._build_ui()
         self.source_dialog = SourceDialog(self)
+        try:
+            if DEFAULT_PRESET_PATH.exists():
+                self._apply_preset_data(
+                    json.loads(DEFAULT_PRESET_PATH.read_text(encoding="utf-8"))
+                )
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            self.status.set(f"Could not load startup preset: {error}")
         self._rebuild_slots_ui()
         self._on_role()
         self._update_marks()
@@ -210,9 +225,15 @@ class Lab:
             command=lambda: setattr(self.engine, "debug", self.debug_var.get()),
         )
         self.menu.add_checkbutton(
-            label="Record",
+            label="Record experiment",
             variable=self.record_var,
-            command=lambda: setattr(self.engine, "record", self.record_var.get()),
+            command=lambda: self.engine.post(
+                self.engine.set_record, self.record_var.get()
+            ),
+        )
+        self.menu.add_command(
+            label="Open experiment preview...",
+            command=self.open_experiment_preview,
         )
         self.menu.add_cascade(label="Force state", menu=force)
         self.menu.add_separator()
@@ -241,6 +262,8 @@ class Lab:
 
     def _color_menus(self) -> None:
         menus = [self.menu, *self.menu.winfo_children()]
+        if hasattr(self, "preset_menu"):
+            menus.append(self.preset_menu)
         if hasattr(self, "metric_menu"):
             menus.extend([self.metric_menu, *self.metric_submenus])
         for menu in menus:
@@ -292,6 +315,19 @@ class Lab:
         ttk.Button(
             head, text="Duplicate", style="Ghost.TButton", command=self.duplicate_slot
         ).pack(side="right")
+        preset_menu = tk.Menu(
+            head, tearoff=False, bg=T.RAISED, fg=T.TEXT,
+            activebackground=T.ACCENT_DIM, activeforeground=T.TEXT,
+        )
+        preset_menu.add_command(label="Save preset...", command=self.save_preset)
+        preset_menu.add_command(label="Load preset...", command=self.load_preset)
+        preset_menu.add_command(
+            label="Set current as startup default", command=self.save_startup_preset
+        )
+        self.preset_menu = preset_menu
+        ttk.Menubutton(
+            head, text="Presets", style="Ghost.TMenubutton", menu=preset_menu
+        ).pack(side="right", padx=(0, 4))
         self.chips = ttk.Frame(pipes, style="Panel.TFrame", padding=(14, 4, 12, 0))
         self.chips.pack(fill="x")
         self.slot_var = tk.StringVar(value="A")
@@ -381,6 +417,26 @@ class Lab:
         ttk.Label(bar, text="Panels", style="Muted.TLabel").pack(side="right")
         self.hint = ttk.Label(bar, text="", style="Faint.TLabel")
         self.hint.pack(side="right")
+        self.experiment_controls = ttk.Frame(bar, style="TFrame")
+        self.experiment_frame_var = tk.StringVar(value="Frame —")
+        self.experiment_slider_var = tk.DoubleVar(value=0.0)
+        ttk.Label(
+            self.experiment_controls,
+            textvariable=self.experiment_frame_var,
+            style="Muted.TLabel",
+        ).pack(side="left", padx=(8, 4))
+        self.experiment_slider = ttk.Scale(
+            self.experiment_controls,
+            from_=0,
+            to=0,
+            variable=self.experiment_slider_var,
+            command=self._on_experiment_slider,
+            length=170,
+        )
+        self.experiment_slider.pack(side="left")
+        self.experiment_slider.bind(
+            "<ButtonRelease-1>", self._seek_experiment_slider
+        )
         self.viewer = ViewerArea(center, self.select_slot)
         self.viewer.pack(fill="both", expand=True, padx=12, pady=(0, 12))
         return center
@@ -715,6 +771,179 @@ class Lab:
         )
         self.request_inspect()
 
+    def _preset_data(self) -> dict:
+        return {
+            "format_version": PRESET_VERSION,
+            "puzzle": {
+                "puzzle_id": self.puzzle.puzzle_id,
+                "words": list(self.puzzle.words),
+            },
+            "pipelines": [
+                {
+                    "name": slot.name,
+                    "stages": {
+                        role: {
+                            "implementation": stage.name,
+                            "config": asdict(stage.config),
+                        }
+                        for role, stage in slot.pipeline.stages.items()
+                    },
+                    "controller": asdict(slot.pipeline.config),
+                }
+                for slot in self.slots
+            ],
+        }
+
+    @staticmethod
+    def _make_config(config_class, values: dict, label: str):
+        if not isinstance(values, dict):
+            raise ValueError(f"{label} config must be an object")
+        allowed = {item.name for item in fields(config_class)}
+        unknown = set(values) - allowed
+        if unknown:
+            raise ValueError(f"Unknown {label} settings: {', '.join(sorted(unknown))}")
+        return config_class(**values)
+
+    def _apply_preset_data(self, data: dict) -> None:
+        if not isinstance(data, dict) or data.get("format_version") != PRESET_VERSION:
+            raise ValueError(f"Unsupported preset version (expected {PRESET_VERSION})")
+        puzzle_data = data.get("puzzle", {"puzzle_id": "none", "words": []})
+        if not isinstance(puzzle_data, dict):
+            raise ValueError("Preset puzzle must be an object")
+        puzzle_id = puzzle_data.get("puzzle_id", "none")
+        words = puzzle_data.get("words", [])
+        if not isinstance(puzzle_id, str) or not isinstance(words, list) or not all(
+            isinstance(word, str) for word in words
+        ):
+            raise ValueError("Preset puzzle ID and words have invalid types")
+        puzzle = PuzzleDefinition(puzzle_id, words)
+        pipeline_data = data.get("pipelines")
+        if not isinstance(pipeline_data, list) or not 1 <= len(pipeline_data) <= 6:
+            raise ValueError("Preset must contain between 1 and 6 pipelines")
+
+        slots = []
+        seen_names = set()
+        for item in pipeline_data:
+            if not isinstance(item, dict):
+                raise ValueError("Each preset pipeline must be an object")
+            name = item.get("name")
+            if name not in tuple("ABCDEF") or name in seen_names:
+                raise ValueError(f"Invalid or duplicate pipeline name: {name!r}")
+            seen_names.add(name)
+            stage_data = item.get("stages")
+            if not isinstance(stage_data, dict) or set(stage_data) != set(ROLES):
+                raise ValueError(f"Pipeline {name} must define every stage: {', '.join(ROLES)}")
+            choices = {}
+            configs = {}
+            for role in ROLES:
+                setting = stage_data[role]
+                if not isinstance(setting, dict):
+                    raise ValueError(f"{name}.{role} must be an object")
+                implementation = setting.get("implementation")
+                if not isinstance(implementation, str):
+                    raise ValueError(f"{name}.{role} is missing its implementation")
+                stage_class = get(role, implementation)
+                config_values = setting.get("config", {})
+                configs[role] = self._make_config(
+                    stage_class.Config, config_values, f"{name}.{role}"
+                )
+                choices[role] = implementation
+            controller = self._make_config(
+                ControllerConfig,
+                item.get("controller", {}),
+                f"{name}.controller",
+            )
+            pipeline = Pipeline(build_stages(choices, configs), puzzle, controller)
+            slots.append(Slot(name, pipeline))
+
+        self.puzzle = puzzle
+        self.slots[:] = slots
+        self.selected_slot = slots[0].name
+        self.words_text.set(f"{len(puzzle.words)} words")
+        if hasattr(self, "source_dialog"):
+            self.source_dialog.words_text.delete("1.0", "end")
+            self.source_dialog.words_text.insert("1.0", "\n".join(puzzle.words))
+            self.source_dialog.words_info.set(
+                f"{puzzle.puzzle_id}: {len(puzzle.words)} words"
+            )
+        self.engine.post(self.engine.reset)
+        if hasattr(self, "chips"):
+            self._rebuild_slots_ui()
+            self._show_params()
+            self._update_marks()
+            self._refresh_words()
+
+    def _write_preset(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(path.suffix + ".tmp")
+        temporary.write_text(
+            json.dumps(self._preset_data(), indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        temporary.replace(path)
+
+    def save_preset(self) -> None:
+        path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Save pipeline preset",
+            defaultextension=".json",
+            filetypes=[("JSON preset", "*.json")],
+        )
+        if not path:
+            return
+        try:
+            self._write_preset(Path(path))
+        except OSError as error:
+            messagebox.showerror("Save preset", str(error), parent=self.root)
+            return
+        self.status.set(f"Saved preset: {path}")
+
+    def save_startup_preset(self) -> None:
+        try:
+            self._write_preset(DEFAULT_PRESET_PATH)
+        except OSError as error:
+            messagebox.showerror("Startup preset", str(error), parent=self.root)
+            return
+        self.status.set(f"Saved startup default: {DEFAULT_PRESET_PATH}")
+
+    def load_preset(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self.root,
+            title="Load pipeline preset",
+            filetypes=[("JSON preset", "*.json"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            self._apply_preset_data(data)
+        except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError) as error:
+            messagebox.showerror("Load preset", str(error), parent=self.root)
+            return
+        self.status.set(f"Loaded preset: {path}")
+
+    def open_experiment_preview(self) -> None:
+        folder = filedialog.askdirectory(
+            parent=self.root, title="Open saved experiment"
+        )
+        if not folder:
+            return
+        try:
+            manifest = json.loads(
+                (Path(folder) / "manifest.json").read_text(encoding="utf-8")
+            )
+            if manifest.get("complete") is not True:
+                raise ValueError("Experiment recording was not finalized")
+            self._apply_preset_data(manifest)
+        except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError) as error:
+            messagebox.showerror("Open experiment", str(error), parent=self.root)
+            return
+        self.record_var.set(False)
+        self.view_label = ""
+        self.role_var.set("render")
+        self.engine.post(self.engine.open_experiment, folder)
+        self.status.set(f"Opening experiment: {folder}")
+
     def remove_slot(self) -> None:
         if len(self.slots) <= 1:
             return
@@ -872,9 +1101,54 @@ class Lab:
 
     def open_source(self, spec: str) -> None:
         self.view_label = ""
+        self._hide_experiment_controls()
         self.status.set("Opening source...")
         self.engine.post(self.engine.open, spec, self.source_dialog.max_width())
         self.source_dialog.withdraw()
+
+    def _on_experiment_slider(self, value: str) -> None:
+        if self._updating_preview_slider or not self._experiment_frame_count:
+            return
+        if self._preview_slider_job is not None:
+            self.root.after_cancel(self._preview_slider_job)
+        frame_id = max(0, min(int(float(value)), self._experiment_frame_count - 1))
+        self.experiment_frame_var.set(
+            f"Frame {frame_id + 1} / {self._experiment_frame_count}"
+        )
+        self._preview_slider_job = self.root.after(
+            90, lambda index=frame_id: self.engine.post(self.engine.seek_experiment, index)
+        )
+
+    def _seek_experiment_slider(self, event=None) -> None:
+        if self._preview_slider_job is not None:
+            self.root.after_cancel(self._preview_slider_job)
+            self._preview_slider_job = None
+        if self._experiment_frame_count:
+            frame_id = max(
+                0,
+                min(
+                    int(round(self.experiment_slider_var.get())),
+                    self._experiment_frame_count - 1,
+                ),
+            )
+            self.engine.post(self.engine.seek_experiment, frame_id)
+
+    def _show_experiment_controls(self, details: dict) -> None:
+        self._experiment_frame_count = int(details["frame_count"])
+        maximum = max(0, self._experiment_frame_count - 1)
+        self.experiment_slider.configure(from_=0, to=maximum)
+        self._updating_preview_slider = True
+        self.experiment_slider_var.set(0)
+        self._updating_preview_slider = False
+        self.experiment_frame_var.set(f"Frame 1 / {self._experiment_frame_count}")
+        self.experiment_controls.pack(side="right", padx=(8, 0))
+
+    def _hide_experiment_controls(self) -> None:
+        self._experiment_frame_count = 0
+        if self._preview_slider_job is not None:
+            self.root.after_cancel(self._preview_slider_job)
+            self._preview_slider_job = None
+        self.experiment_controls.pack_forget()
 
     def scan_cameras(self, backend: str) -> None:
         self.engine.post(self.engine.scan, backend)
@@ -989,6 +1263,18 @@ class Lab:
         elif kind == "playing":
             self.playing = value
             self.play_btn.config(text="Pause" if value else "Play")
+        elif kind == "record":
+            self.record_var.set(value)
+        elif kind == "experiment":
+            if value is None:
+                self._hide_experiment_controls()
+            else:
+                self._metric_values = {}
+                self._metric_order = []
+                self._metric_menu_keys = ()
+                self.metric_filter_vars.clear()
+                self._metric_error = None
+                self._show_experiment_controls(value)
         elif kind == "cameras":
             self.camera_names = [f"Camera {i}" for i in value]
             self.source_dialog.set_cameras(self.camera_names)
@@ -1010,6 +1296,21 @@ class Lab:
     def _on_bundle(self, bundle: Bundle) -> None:
         self._last_bundle = bundle
         live = bundle.mode == "live"
+        preview = bundle.mode == "experiment"
+        if preview and bundle.experiment is not None:
+            frame_id = int(bundle.experiment["playback_index"])
+            self._updating_preview_slider = True
+            self.experiment_slider_var.set(frame_id)
+            self._updating_preview_slider = False
+            self.experiment_frame_var.set(
+                f"Frame {frame_id + 1} / {self._experiment_frame_count}"
+            )
+            for slot_name, pipeline_data in bundle.experiment["pipelines"].items():
+                words = pipeline_data.get("words", [])
+                found = sum(word.get("status") == "found" for word in words)
+                self_slot = next((slot for slot in self.slots if slot.name == slot_name), None)
+                if self_slot is not None:
+                    self_slot.words = f"{found}/{len(words)}"
         per_slot: dict[str, dict] = {}
         for slot in self.slots:
             result = bundle.slots.get(slot.name)
@@ -1080,7 +1381,7 @@ class Lab:
                         3,
                     )
                     views["grid: corners on frame"] = overlay
-        if self.truth is not None:  # evaluation needs the true letters
+        if self.truth is not None and bundle.mode != "experiment":
             if live:
                 if "reader" in results:
                     slot.confusion.add(
@@ -1099,7 +1400,11 @@ class Lab:
                     views["reader: confusion matrix"] = single.render()
                     slot.single = single
         self._render_stub = bool(getattr(slot.pipeline.stages.get("render"), "is_stub", False))
-        if "render" in results:
+        if bundle.mode == "experiment":
+            rendered = bundle.preview_images.get(slot.name)
+            if rendered is not None:
+                views["AR output"] = rendered
+        elif "render" in results and results["render"].output is not None:
             views["AR output"] = results["render"].output.image
         return views
 
@@ -1111,7 +1416,11 @@ class Lab:
             )
             result = bundle.slots.get(slot.name)
             caption = slot.name
-            if live and result is not None and result.state is not None:
+            if (
+                bundle.mode in ("live", "experiment")
+                and result is not None
+                and result.state is not None
+            ):
                 caption += f"   {result.state.value}   {result.fps:.0f} fps"
             if slot.words:
                 caption += f"   words {slot.words}"
@@ -1261,11 +1570,14 @@ class Lab:
             text=f"{status_text}  ·  {word}  ·  {path_text}{location}",
             style="Panel.Accent.TLabel" if status == "uncertain" else "Panel.TLabel",
         )
-        state = "normal" if count > 1 else "disabled"
+        preview = self._last_bundle is not None and self._last_bundle.mode == "experiment"
+        state = "normal" if count > 1 and not preview else "disabled"
         self.word_prev_btn.config(state=state)
         self.word_next_btn.config(state=state)
 
     def _cycle_word_path(self, delta: int) -> None:
+        if self._last_bundle is not None and self._last_bundle.mode == "experiment":
+            return
         match = self._selected_word_match()
         if match is None or len(getattr(match, "paths", []) or []) < 2:
             return
@@ -1341,7 +1653,7 @@ class Lab:
             values=["total ms", *[f"{r.total_ms:.1f}" if r else "-" for r in results]],
             tags=("total",),
         )
-        if live:
+        if live or bundle.mode == "experiment":
             tree.insert(
                 "",
                 "end",
@@ -1392,6 +1704,11 @@ class Lab:
                     values[key][slot.name] = value
 
         self._metric_values = values
+        if self._last_bundle is not None and self._last_bundle.mode == "experiment":
+            previous_order = list(getattr(self, "_metric_order", []))
+            order = previous_order + [key for key in order if key not in previous_order]
+            for key in order:
+                values.setdefault(key, {})
         self._metric_order = order
         menu_keys = tuple(order)
         if menu_keys != self._metric_menu_keys:
