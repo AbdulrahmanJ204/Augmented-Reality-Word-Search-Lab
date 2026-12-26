@@ -1,5 +1,8 @@
 import json
 
+import cv2
+import numpy as np
+
 from ar_wordsearch.controller import Pipeline, build_stages
 from ar_wordsearch.core import StageResult
 from ar_wordsearch.models import (
@@ -31,7 +34,12 @@ def test_experiment_saves_and_replays_metrics_outputs_and_word_paths(tmp_path, m
         for _ in range(2):
             frame = engine.source.read()
             results = {
-                "preprocess": StageResult(None, metrics={"sharpness": 2.5}, timing_ms=1.1),
+                "preprocess": StageResult(
+                    None,
+                    debug_images={"gray": np.arange(16, dtype=np.uint8).reshape(4, 4)},
+                    metrics={"sharpness": 2.5},
+                    timing_ms=1.1,
+                ),
                 "grid": StageResult(
                     GridOutput(found=False), metrics={"confidence": 0.0}, timing_ms=2.2
                 ),
@@ -71,6 +79,14 @@ def test_experiment_saves_and_replays_metrics_outputs_and_word_paths(tmp_path, m
             "sharpness"
         ] == 2.5
         assert records[0]["pipelines"]["A"]["words"][0]["status"] == "uncertain"
+        debug_path = folder / records[0]["pipelines"]["A"]["debug_images"]["preprocess"][
+            "gray"
+        ]
+        assert debug_path.is_file()
+        assert np.array_equal(
+            cv2.imread(str(debug_path), cv2.IMREAD_UNCHANGED),
+            np.arange(16, dtype=np.uint8).reshape(4, 4),
+        )
 
         engine.open_experiment(folder)
         first = engine.latest
@@ -81,6 +97,10 @@ def test_experiment_saves_and_replays_metrics_outputs_and_word_paths(tmp_path, m
             ("B", 0.2),
         ]
         assert first.slots["A"].solution.matches[0].paths == [[(0, 0), (0, 1)]]
+        assert np.array_equal(
+            first.slots["A"].results["preprocess"].debug_images["gray"],
+            np.arange(16, dtype=np.uint8).reshape(4, 4),
+        )
         assert first.preview_images["A"].shape == first.frame.image.shape
 
         engine.seek_experiment(1)
