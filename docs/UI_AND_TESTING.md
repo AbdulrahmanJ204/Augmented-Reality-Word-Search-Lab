@@ -49,6 +49,18 @@ Press Play, tick Options > Debug images, and click your stage in the Stages pane
 and keeps following the state until you pick a View yourself. While the renderer is still a stub, "AR output" is not chosen automatically.
 Your stage must return its images in `debug_images` (for example the tracker's outline, drawn on the frame).
 
+## T1 filter experiment
+In the Lab, duplicate a pipeline for each denoiser and compare `gaussian`, `median`, and `bilateral`
+on the same source. In the preprocess settings, enable **Artificial motion blur** and adjust its
+length and angle to create a repeatable degraded input. With debug images enabled, the Preprocess
+metrics include `filter_psnr_db` (against the original, unblurred grayscale frame) and
+`filter_time_ms` (denoising time). The `motion_blurred` view shows the synthetic input.
+
+To measure the effect on reading, load the source's ground-truth letter grid and compare each
+pipeline's reader confusion-matrix accuracy while keeping all other settings fixed. Save the
+confusion matrix CSV for each setting; record the displayed PSNR and filter time alongside those
+accuracy results.
+
 ## Tools (run from the project folder)
 | Who | Command | What it does |
 |---|---|---|

@@ -46,6 +46,15 @@ def test_line_has_round_ends(grid):
     assert not colors[y - 7, x - 7].any()   # but its corner is cut: round, not square
 
 
+def test_word_line_has_an_arrowhead_at_its_last_letter(grid):
+    colors = flat_colors(
+        grid,
+        SolverOutput([WordMatch("AB", "found", [[(4, 4), (4, 5)]])], "t"),
+    )
+    end_x, end_y = (int(v) for v in grid.cell_center_grid((4, 5)))
+    assert colors[end_y - 5, end_x - 9].any()
+
+
 def test_missing_words_are_not_drawn(grid):
     assert not flat_colors(grid, SolverOutput([WordMatch("ROBOT", "missing")], "t")).any()
 
