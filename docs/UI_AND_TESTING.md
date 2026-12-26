@@ -5,10 +5,22 @@ Start it with `uv run lab`.
 ## Screen
 | Area | Use |
 |---|---|
-| Top bar | open a source, load words, Play / Step / Prev / Next / Reset, Test menu, Options (debug images, record, force state, theme) |
+| Top bar | open a source, load words, Play / Step / Prev / Next / Reset, Test menu, Options (debug images, record, force state, theme); choose **Stacked** or **Side-by-side** under Panels to position Results below or beside the preview |
 | Cameras (left) | one view per pipeline; choose the View and the Layout |
 | Right side | pipelines, stages, and the settings of the selected stage |
-| Results (bottom) | timing, metrics, settings comparison |
+| Results | Timing and Metrics compare pipeline columns; Metrics can be filtered per metric or stage from Show metrics; Words can be searched and filtered by status |
+
+Use **Options > Record experiment** while playing to save the raw input, each pipeline's
+rendered video, and `frames.jsonl` with per-frame timings, stage metrics, state, grid/letter
+results, and word matches. Stop recording by unchecking it; the experiment folder contains
+`manifest.json` and all files needed by **Options > Open experiment preview...**. The preview
+loads the saved pipeline settings and lets you play, step, or scrub frames with the slider above
+the image; the Results tabs show the recorded metrics for the selected frame.
+
+Use **Pipelines > Presets** to save or load a JSON preset containing the current one-to-six
+pipelines, stage implementations, settings, controller settings, and word list. **Set current
+as startup default** stores it under the user's `.ar_wordsearch` folder and loads it next time
+the Lab starts.
 
 **Duplicate** copies a pipeline, so you can change a setting and compare the two.
 
