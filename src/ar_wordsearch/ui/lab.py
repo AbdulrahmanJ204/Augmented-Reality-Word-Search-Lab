@@ -412,7 +412,7 @@ class Lab:
         self.word_tree.heading("status", text="Status", anchor="center")
         self.word_tree.heading("paths", text="Paths", anchor="center")
         self.word_tree.column("word", width=180, anchor="w", stretch=True)
-        self.word_tree.column("status", width=100, anchor="center", stretch=False)
+        self.word_tree.column("status", width=125, anchor="center", stretch=False)
         self.word_tree.column("paths", width=65, anchor="center", stretch=False)
         self.word_tree.pack(fill="both", expand=True, padx=10, pady=(8, 2))
         self.word_tree.tag_configure("found", foreground=T.GOOD)
@@ -1031,9 +1031,10 @@ class Lab:
                 paths = len(getattr(match, "paths", []) or [])
                 status = str(getattr(match, "status", "missing"))
                 word = str(getattr(match, "word", ""))
+                status_label = "? Uncertain" if status == "uncertain" else status.capitalize()
                 self.word_tree.insert(
                     "", "end", iid=iid,
-                    values=(word, status.capitalize(), paths),
+                    values=(word, status_label, paths),
                     tags=(status if status in ("found", "uncertain", "missing") else "missing",),
                 )
                 if word == previous_word and selected_iid is None:
