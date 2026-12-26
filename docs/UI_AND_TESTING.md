@@ -5,10 +5,10 @@ Start it with `uv run lab`.
 ## Screen
 | Area | Use |
 |---|---|
-| Top bar | open a source, load words, Play / Step / Prev / Next / Reset, Test menu, Options (debug images, record, force state, theme) |
+| Top bar | open a source, load words, Play / Step / Prev / Next / Reset, Test menu, Options (debug images, record, force state, theme); choose **Stacked** or **Side-by-side** under Panels to position Results below or beside the preview |
 | Cameras (left) | one view per pipeline; choose the View and the Layout |
 | Right side | pipelines, stages, and the settings of the selected stage |
-| Results (bottom) | timing, metrics, settings comparison |
+| Results | Timing and Metrics compare pipeline columns; Metrics can be filtered per metric or stage from Show metrics; Words can be searched and filtered by status |
 
 **Duplicate** copies a pipeline, so you can change a setting and compare the two.
 
