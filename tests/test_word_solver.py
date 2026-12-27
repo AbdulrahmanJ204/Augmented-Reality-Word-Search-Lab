@@ -96,3 +96,12 @@ def test_free_path_returns_all_distinct_paths_and_missing_word():
     assert len(matches[0].paths) >= 1
     assert all(len(path) == len(set(path)) for path in matches[0].paths)
     assert matches[1].status == "missing"
+
+
+def test_free_path_deduplicates_palindrome_paths_found_in_reverse():
+    stage = FreePathWordSolver(FreeSolverConfig(allow_tolerant=False))
+
+    match = solve(stage, ["ABA"], ["ABA"])[0]
+
+    assert match.status == "found"
+    assert match.paths == [[(0, 0), (0, 1), (0, 2)]]
