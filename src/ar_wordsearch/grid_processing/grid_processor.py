@@ -22,6 +22,9 @@ from ar_wordsearch.utils.perspective import (
 
 @dataclass
 class GridConfig:
+    debug_every_step: bool = param(
+            True, group="Debugging", help="Debug every step, makes grid stage takes 4 - 7 seconds"
+        )
     # --- Grid size ---
     min_cells: int = param(
         8, group="Grid size", minimum=4, maximum=16, help="Smallest grid size accepted"
@@ -162,15 +165,15 @@ class GridProcessor(Stage[PreprocessOutput, GridOutput]):
     role = "grid"
     name = "default"
     Config = GridConfig
-
+    config: GridConfig
     def process(
         self, inp: PreprocessOutput, ctx: StageContext
     ) -> StageResult[GridOutput]:
         cfg = self.config
-        debug: dict[str, np.ndarray] = {}
-        # debug: dict[str, np.ndarray] = (
-        #     debug_grid_processor(inp, cfg) if ctx.debug else {}
-        # )
+        # debug: dict[str, np.ndarray] = {}
+        debug: dict[str, np.ndarray] = (
+            debug_grid_processor(inp, cfg) if ctx.debug and cfg.debug_every_step else {}
+        )
         metrics: dict[str, float] = {}
         raw_quads = find_candidates(
             inp.small_binary,
