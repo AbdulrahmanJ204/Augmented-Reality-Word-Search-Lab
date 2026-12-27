@@ -23,7 +23,7 @@ from ar_wordsearch.utils.perspective import (
 @dataclass
 class GridConfig:
     debug_every_step: bool = param(
-            True, group="Debugging", help="Debug every step, makes grid stage takes 4 - 7 seconds"
+            False, group="Debugging", help="Debug every step, makes grid stage takes 4 - 7 seconds"
         )
     # --- Grid size ---
     min_cells: int = param(
