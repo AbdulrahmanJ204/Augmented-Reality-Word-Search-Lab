@@ -71,7 +71,7 @@ class Lab:
         self._last_info = 0.0
         self._inspect_job = None
         self._last_bundle: Bundle | None = None
-        self.panel_layout_var = tk.StringVar(value="Stacked")
+        self.panel_layout_var = tk.StringVar(value="Side-by-side")
         self._preview_slider_job: str | None = None
         self._updating_preview_slider = False
         self._experiment_frame_count = 0
@@ -115,7 +115,12 @@ class Lab:
 
         main = split(root, "horizontal")
         main.grid(row=1, column=0, sticky="nsew", padx=8, pady=8)
-        work = split(main, "vertical")
+        work = split(
+            main,
+            "horizontal"
+            if self.panel_layout_var.get() == "Side-by-side"
+            else "vertical",
+        )
         self.work_paned = work
         cameras = self._card(work, "Cameras", "SAGE")
         self._build_center(cameras).pack(fill="both", expand=True)
@@ -133,21 +138,23 @@ class Lab:
         ttk.Label(
             root, textvariable=self.status, style="Bar.Muted.TLabel", padding=(14, 6)
         ).grid(row=2, column=0, sticky="ew")
-        root.after(150, self._position_results_panel)
+        root.after_idle(self._position_results_panel)
 
     def _position_results_panel(self) -> None:
         """Set an initial size for the Results pane in the selected arrangement."""
         if not hasattr(self, "work_paned") or not self.work_paned.winfo_exists():
             return
+        self.root.update_idletasks()
         width = self.work_paned.winfo_width()
         height = self.work_paned.winfo_height()
-        if width <= 0 or height <= 0:
+        if width < 700 or height < 300:
             self.root.after(100, self._position_results_panel)
             return
         if self.panel_layout_var.get() == "Side-by-side":
             self.work_paned.paneconfigure(self.camera_panel, minsize=360, stretch="always")
             self.work_paned.paneconfigure(self.results_panel, minsize=320, stretch="never")
-            self.work_paned.sash_place(0, max(360, width - 360), 0)
+            results_width = min(max(round(width * 0.36), 320), width - 360)
+            self.work_paned.sash_place(0, width - results_width, 0)
         else:
             self.work_paned.paneconfigure(self.camera_panel, minsize=260, stretch="always")
             self.work_paned.paneconfigure(self.results_panel, minsize=205, stretch="never")

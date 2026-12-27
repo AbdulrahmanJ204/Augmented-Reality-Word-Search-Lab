@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 
 from ar_wordsearch.core import Stage, StageContext, StageResult, param, register
+from ar_wordsearch.grid_processing.debug import debug_grid_processor
 from ar_wordsearch.grid_processing.detection import (
     estimate_grid_size,
     find_candidates,
@@ -167,6 +168,9 @@ class GridProcessor(Stage[PreprocessOutput, GridOutput]):
     ) -> StageResult[GridOutput]:
         cfg = self.config
         debug: dict[str, np.ndarray] = {}
+        # debug: dict[str, np.ndarray] = (
+        #     debug_grid_processor(inp, cfg) if ctx.debug else {}
+        # )
         metrics: dict[str, float] = {}
         raw_quads = find_candidates(
             inp.small_binary,

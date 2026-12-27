@@ -190,13 +190,15 @@ class FreePathWordSolver(Stage[SolverInput, SolverOutput]):
         """Save the current path for every word ending at this Trie node."""
 
         path_key = tuple(path)
+        reverse_key = path_key[::-1]
+        deduplication_key = min(path_key, reverse_key)
 
         for word in node.words:
-            if path_key in seen_paths[word]:
+            if deduplication_key in seen_paths[word]:
                 continue
 
             paths_by_word[word].append(path.copy())
-            seen_paths[word].add(path_key)
+            seen_paths[word].add(deduplication_key)
 
     def _search_exact(
         self,
