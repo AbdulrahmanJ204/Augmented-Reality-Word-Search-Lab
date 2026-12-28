@@ -189,40 +189,22 @@ experiments/                # Lab experiment recordings
 snapshots/                  # saved application snapshots
 ```
 
-## Team tasks
+## Team task division
 
-The assignment is divided into five mandatory tasks:
+The implementation was divided into five independent areas:
 
-1. **Person 1 — Input, preprocessing, grid detection, controller**
-2. **Person 2 — Letter reader and templates**
-3. **Person 3 — Puzzle loading and word search**
-4. **Person 4 — Grid tracking**
-5. **Person 5 — AR rendering and occlusion**
+1. **Input and grid pipeline:** source handling, preprocessing, grid detection, perspective correction, and controller states.
+2. **Letter reader:** cell extraction, template generation, letter recognition, confidence, and confusing-letter analysis.
+3. **Word solver:** puzzle loading, eight-direction search, repeated words, crossings, palindromes, and tolerant matching.
+4. **Tracker:** frame-to-frame grid tracking, relocation after tracking loss, and tracking performance measurements.
+5. **AR rendering:** projected word overlays, smoothing, status display, mirroring, and occlusion-aware drawing.
 
-Stage ownership and implementation rules are listed in [docs/TEAM_GUIDE.md](docs/TEAM_GUIDE.md). Shared contracts under `core/` and `models/` should be changed only after team agreement.
+## Independent development structure
 
-## Required measurements and reports
+The pipeline stages communicate only through the shared contracts in `core/` and `models/`. Each team member can implement or replace one stage without modifying the other stages: the controller builds the pipeline, while the Lab can run each stage in Test mode with synthetic or recorded input.
 
-For a complete course submission, record:
+Stub implementations and fake stage results allow development to continue while another stage is incomplete. Shared contracts should be agreed upon once and changed only when every affected stage can be updated.
 
-- 1280×720 live-camera and video FPS; include the median and pipeline settings
-- grid-detection frequency in a still scene
-- reading accuracy across rotation, distance, and lighting
-- Gaussian, median, and bilateral filter PSNR and timing comparisons
-- Otsu versus adaptive-threshold results
-- reader confusion matrices and the five most useful recognition errors
-- smallest readable cell size and largest reliable tilt
-- tracking with partial occlusion and shadows
-- renderer corner reprojection error
-- a 2–4 minute live-camera demo
-- a 3–5 page project report
+## Documentation
 
-Keep experiment data, source settings, snapshots, and generated outputs together so all measurements can be reproduced.
-
-## Assignment and development documentation
-
-- [docs/TEAM_GUIDE.md](docs/TEAM_GUIDE.md) — team roles and implementation checklist
 - [docs/UI_AND_TESTING.md](docs/UI_AND_TESTING.md) — Lab and test workflow
-- [docs/CV_Lecture_Guide.md](docs/CV_Lecture_Guide.md) — course-facing implementation notes
-- [AI_LOG.md](AI_LOG.md) — required AI-assistant usage log
-- [assignment_text.txt](assignment_text.txt) — original project brief
